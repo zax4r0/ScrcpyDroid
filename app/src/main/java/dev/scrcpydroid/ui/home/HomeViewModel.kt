@@ -18,6 +18,8 @@ import dev.scrcpydroid.data.ConnectionRepository
 import dev.scrcpydroid.data.SettingsRepository
 import dev.scrcpydroid.data.model.DeviceConnection
 import dev.scrcpydroid.data.model.DeviceSettings
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -76,6 +78,8 @@ class HomeViewModel @Inject constructor(
 
     private val _uiState = MutableStateFlow(HomeUiState())
     val uiState: StateFlow<HomeUiState> = _uiState.asStateFlow()
+
+    private var connectionRequest: Job? = null
 
     private val _navigationEvent = MutableSharedFlow<HomeNavigationEvent>()
     val navigationEvent: SharedFlow<HomeNavigationEvent> = _navigationEvent.asSharedFlow()
@@ -242,12 +246,14 @@ class HomeViewModel @Inject constructor(
             return
         }
 
-        viewModelScope.launch {
+        if (connectionRequest?.isActive == true) return
+        connectionRequest = viewModelScope.launch {
             _uiState.update { it.copy(isConnecting = true, errorMessage = null) }
             try {
                 mirrorSession.open(trimmedHost, portInt)
                 _navigationEvent.emit(HomeNavigationEvent.NavigateToMirror(trimmedHost, portInt))
             } catch (e: Exception) {
+                if (e is CancellationException) throw e
                 _uiState.update {
                     it.copy(
                         isConnecting = false,

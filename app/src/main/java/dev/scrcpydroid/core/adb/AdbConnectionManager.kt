@@ -1,11 +1,14 @@
 package dev.scrcpydroid.core.adb
 
+import android.os.Build
+import android.util.Log
 import dadb.AdbStream
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.runInterruptible
 import okio.source
 import java.io.IOException
 import java.io.InputStream
@@ -42,17 +45,23 @@ class AdbConnectionManager @Inject constructor(
             disconnectInternal()
 
             val manager = pairingManager.newConnectionManager().apply {
+                // libadb defaults to API 1, which limits every ADB packet to 4 KiB.
+                setApi(Build.VERSION.SDK_INT)
                 setTimeout(5, TimeUnit.SECONDS)
                 setThrowOnUnauthorised(true)
             }
             val dadbInstance = DeviceAdb(manager)
             dadb = dadbInstance
-            if (!manager.connect(host, port)) throw IOException("ADB connection timed out")
+            val connected = runInterruptible { manager.connect(host, port) }
+            if (!connected) throw IOException("ADB connection timed out")
+            Log.i("AdbConnection", "Negotiated ADB payload: ${manager.adbConnection?.maxData} bytes")
 
             val deviceName = try {
-                val shellResponse = dadbInstance.shell("getprop ro.product.model")
+                val shellResponse = runInterruptible { dadbInstance.shell("getprop ro.product.model") }
                 shellResponse.output.trim().ifEmpty { "$host:$port" }
-            } catch (_: Exception) {
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: IOException) {
                 "$host:$port"
             }
 
@@ -65,20 +74,23 @@ class AdbConnectionManager @Inject constructor(
             _connectionState.value = ConnectionState.Connected(deviceName, devId)
             Result.success(dadbInstance)
         } catch (e: Exception) {
+            disconnectInternal()
             if (e is CancellationException) throw e
             val errorMessage = e.message ?: "Failed to connect to $host:$port"
             _connectionState.value = ConnectionState.Error(errorMessage)
-            disconnectInternal()
             Result.failure(e)
         }
     }
 
-    private fun readIdentity(device: DeviceAdb, command: String): String {
-        return runCatching { device.shell(command) }.getOrNull()
-            ?.takeIf { it.exitCode == 0 }
-            ?.output?.trim()
-            ?.takeIf { it.isNotBlank() && it != "null" && it != "unknown" && it.none(Char::isWhitespace) }
-            .orEmpty()
+    private suspend fun readIdentity(device: DeviceAdb, command: String): String {
+        val response = try {
+            runInterruptible { device.shell(command) }
+        } catch (_: IOException) {
+            return ""
+        }
+        return response.takeIf { it.exitCode == 0 }?.output?.trim()?.takeIf {
+            it.isNotBlank() && it != "null" && it != "unknown" && it.none(Char::isWhitespace)
+        }.orEmpty()
     }
 
     suspend fun disconnect() = withContext(Dispatchers.IO) {
@@ -100,22 +112,24 @@ class AdbConnectionManager @Inject constructor(
     suspend fun pushFile(inputStream: InputStream, remotePath: String): Unit = withContext(Dispatchers.IO) {
         val current = dadb ?: throw IllegalStateException("ADB connection not established")
         inputStream.source().use { source ->
-            current.push(
-                source = source,
-                remotePath = remotePath,
-                mode = 420,
-                lastModifiedMs = System.currentTimeMillis()
-            )
+            runInterruptible {
+                current.push(
+                    source = source,
+                    remotePath = remotePath,
+                    mode = 420,
+                    lastModifiedMs = System.currentTimeMillis()
+                )
+            }
         }
     }
 
     suspend fun executeShell(command: String): AdbStream = withContext(Dispatchers.IO) {
         val current = dadb ?: throw IllegalStateException("ADB connection not established")
-        current.open("shell:$command")
+        runInterruptible { current.open("shell:$command") }
     }
 
     suspend fun openStream(destination: String): AdbStream = withContext(Dispatchers.IO) {
         val current = dadb ?: throw IllegalStateException("ADB connection not established")
-        current.open(destination)
+        runInterruptible { current.open(destination) }
     }
 }

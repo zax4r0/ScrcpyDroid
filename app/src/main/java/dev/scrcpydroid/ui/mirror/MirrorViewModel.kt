@@ -1,5 +1,6 @@
 package dev.scrcpydroid.ui.mirror
 
+import android.os.SystemClock
 import android.util.Log
 import android.view.Surface
 import androidx.lifecycle.SavedStateHandle
@@ -229,7 +230,7 @@ class MirrorViewModel @Inject constructor(
         val height = info?.height ?: 1920
         val packetFlow = scrcpyClient.getVideoPacketFlow()
         val initialConfig = scrcpyClient.getLastConfigPacket()?.data
-        videoDecoder.start(surface, codecMime, width, height, packetFlow, initialConfig) {
+        videoDecoder.start(surface, codecMime, width, height, packetFlow, initialConfig, requestKeyFrame = ::resetVideo) {
             _uiState.update { state -> state.copy(errorMessage = "Video decoder failed. Tap to restart video.") }
         }
 
@@ -248,8 +249,9 @@ class MirrorViewModel @Inject constructor(
 
     private var lastResetVideoTime = 0L
 
+    @Synchronized
     fun resetVideo() {
-        val now = System.currentTimeMillis()
+        val now = SystemClock.elapsedRealtime()
         if (now - lastResetVideoTime < 300) {
             return
         }

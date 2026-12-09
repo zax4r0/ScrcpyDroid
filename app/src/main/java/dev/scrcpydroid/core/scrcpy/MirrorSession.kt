@@ -17,12 +17,10 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import javax.inject.Inject
@@ -39,11 +37,9 @@ class MirrorSession @Inject constructor(
     private val targetMonitor: TargetMonitorInstaller
 ) {
     private val scope = CoroutineScope(Dispatchers.Main.immediate + SupervisorJob())
-    private val operations = Mutex()
+    private val transitions = SessionTransitions(scope)
     private var target: DeviceConnection? = null
     private var retry: Job? = null
-    private var initialConnection: Job? = null
-    private var stopping = false
     private var monitorSetup: Job? = null
     private var monitorReady = false
     private val _monitorNotice = MutableStateFlow<String?>(null)
@@ -63,7 +59,7 @@ class MirrorSession @Inject constructor(
     init {
         scope.launch {
             client.state.collect { state ->
-                if (state is ScrcpyState.Error && !operations.isLocked) reconnect()
+                if (state is ScrcpyState.Error && !transitions.lock.isLocked) reconnect()
             }
         }
         scope.launch {
@@ -80,38 +76,34 @@ class MirrorSession @Inject constructor(
     }
 
     suspend fun open(host: String, port: Int) {
-        check(!stopping && initialConnection?.isActive != true) { "A connection change is already in progress" }
-        val intent = Intent(context, MirrorSessionService::class.java)
-        ContextCompat.startForegroundService(context, intent)
-        discovery.startDiscovery()
         retry?.cancel()
-        val connection = scope.async {
-            operations.withLock {
-                if (target != null && client.state.value is ScrcpyState.Connected &&
-                    target?.let { it.host == host && it.port == port } == true
-                ) return@withLock
+        transitions.open establish@ {
+            val intent = Intent(context, MirrorSessionService::class.java)
+            ContextCompat.startForegroundService(context, intent)
+            discovery.startDiscovery()
+            if (client.state.value is ScrcpyState.Connected &&
+                target?.let { it.host == host && it.port == port } == true
+            ) return@establish
 
-                if (target != null) relay.stopRelay()
-                monitorSetup?.cancel()
-                monitorReady = false
-                _monitorNotice.value = null
-                target = null
-                _endpointChange.value = null
-                _status.value = null
-                try {
-                    val saved = connections.getConnection(host, port)
-                    val requested = saved ?: DeviceConnection(host = host, port = port)
-                    connectSavedTarget(requested)
-                } catch (error: Exception) {
-                    if (error is CancellationException) throw error
-                    client.disconnect(userRequested = false)
-                    context.stopService(intent)
-                    throw error
-                }
+            if (target != null) relay.stopRelay()
+            monitorSetup?.cancel()
+            monitorReady = false
+            _monitorNotice.value = null
+            target = null
+            _endpointChange.value = null
+            _status.value = null
+            try {
+                val saved = connections.getConnection(host, port)
+                val requested = saved ?: DeviceConnection(host = host, port = port)
+                connectSavedTarget(requested)
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                client.disconnect(userRequested = false)
+                context.stopService(intent)
+                throw error
             }
         }
-        initialConnection = connection
-        connection.await()
     }
 
     private fun discoveredEndpoint(device: DeviceConnection): DeviceConnection? {
@@ -191,9 +183,11 @@ class MirrorSession @Inject constructor(
     }
 
     fun reconnect() {
-        if (stopping || retry?.isActive == true || target == null) return
+        if (transitions.isStopping || transitions.isOpening ||
+            retry?.isActive == true || target == null
+        ) return
         retry = scope.launch {
-            operations.withLock {
+            transitions.lock.withLock {
                 val device = target ?: return@withLock
                 discovery.startDiscovery()
                 for (wait in listOf(0L, 500L, 1_000L, 2_000L, 4_000L, 8_000L)) {
@@ -220,22 +214,16 @@ class MirrorSession @Inject constructor(
     }
 
     fun stop() {
-        if (stopping) return
-        stopping = true
         retry?.cancel()
-        initialConnection?.cancel()
         monitorSetup?.cancel()
-        scope.launch {
+        transitions.stop {
             try {
-                operations.withLock {
-                    target = null
-                    _status.value = null
-                    relay.stopRelay()
-                    client.disconnect()
-                }
+                target = null
+                _status.value = null
+                relay.stopRelay()
+                client.disconnect()
             } finally {
                 context.stopService(Intent(context, MirrorSessionService::class.java))
-                stopping = false
             }
         }
     }

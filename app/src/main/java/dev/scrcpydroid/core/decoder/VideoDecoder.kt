@@ -11,7 +11,9 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.delay
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -83,6 +85,7 @@ class VideoDecoder @Inject constructor() {
         height: Int,
         packetFlow: Flow<VideoPacket>,
         initialConfig: ByteArray? = null,
+        requestKeyFrame: () -> Unit = {},
         onFailure: (Exception) -> Unit = {}
     ) {
         if (initialConfig != null) {
@@ -98,6 +101,7 @@ class VideoDecoder @Inject constructor() {
             }
         }
 
+        val previous = decodeJob
         stop()
 
         _videoSize.value = width to height
@@ -110,7 +114,10 @@ class VideoDecoder @Inject constructor() {
         }
         decodeJob = CoroutineScope(Dispatchers.Default).launch {
             try {
-                coroutineScope { runDecoder(gen, surface, codecMime, width, height, packetFlow, initialConfig) }
+                previous?.join()
+                coroutineScope {
+                    runDecoder(gen, surface, codecMime, width, height, packetFlow, initialConfig, requestKeyFrame)
+                }
             } catch (e: CancellationException) {
                 // Expected when decoding is stopped
             } catch (e: Exception) {
@@ -127,8 +134,10 @@ class VideoDecoder @Inject constructor() {
         width: Int,
         height: Int,
         packetFlow: Flow<VideoPacket>,
-        initialConfig: ByteArray? = null
+        initialConfig: ByteArray?,
+        requestKeyFrame: () -> Unit
     ) {
+        var outputJob: Job? = null
         var mediaCodec: MediaCodec? = null
         var isConfigured = false
         val bufferInfo = MediaCodec.BufferInfo()
@@ -142,11 +151,12 @@ class VideoDecoder @Inject constructor() {
                 if (newCodec != null) {
                     mediaCodec = newCodec
                     synchronized(this@VideoDecoder) {
+                        if (!isSessionActive(gen)) throw CancellationException("Decoder stopped")
                         codec = newCodec
                     }
                     isConfigured = true
 
-                    launch(Dispatchers.Default) {
+                    outputJob = launch(Dispatchers.Default) {
                         drainOutput(gen, newCodec, bufferInfo)
                     }
                     Log.d(TAG, "MediaCodec pre-configured with cached SPS/PPS")
@@ -156,10 +166,14 @@ class VideoDecoder @Inject constructor() {
                 }
             }
 
-            var waitingForKeyFrame = true
+            val continuity = VideoContinuity()
 
             packetFlow.collect { packet ->
-                if (!isRunning.get()) throw CancellationException("Decoder stopped")
+                if (!isSessionActive(gen)) throw CancellationException("Decoder stopped")
+                if (!continuity.shouldDecode(packet, System.nanoTime())) {
+                    requestKeyFrame()
+                    return@collect
+                }
 
                 if (packet.isConfig) {
                     synchronized(this@VideoDecoder) {
@@ -174,12 +188,13 @@ class VideoDecoder @Inject constructor() {
                     if (newCodec != null) {
                         mediaCodec = newCodec
                         synchronized(this@VideoDecoder) {
+                            if (!isSessionActive(gen)) throw CancellationException("Decoder stopped")
                             codec = newCodec
                         }
                         isConfigured = true
 
                         // Launch output rendering loop
-                        launch(Dispatchers.Default) {
+                        outputJob = launch(Dispatchers.Default) {
                             drainOutput(gen, newCodec, bufferInfo)
                         }
                     } else {
@@ -191,22 +206,11 @@ class VideoDecoder @Inject constructor() {
                     }
                 }
 
-                // A newly started MediaCodec cannot decode P-frames without an IDR reference picture.
-                // Drop non-keyframe packets until the first keyframe arrives to prevent buffer lockups.
-                if (waitingForKeyFrame) {
-                    if (packet.isKeyFrame) {
-                        waitingForKeyFrame = false
-                        Log.d(TAG, "Keyframe received, starting regular playback")
-                    } else if (packet.isConfig) {
-                        // SPS/PPS config is always allowed
-                    } else {
-                        // Drop P-frame while awaiting keyframe
-                        return@collect
-                    }
-                }
-
                 val currentCodec = mediaCodec ?: return@collect
-                feedInput(gen, currentCodec, packet)
+                if (!feedInput(gen, currentCodec, packet)) {
+                    continuity.inputDropped()
+                    requestKeyFrame()
+                }
             }
         } finally {
             synchronized(this@VideoDecoder) {
@@ -217,43 +221,30 @@ class VideoDecoder @Inject constructor() {
                     }
                 }
             }
+            withContext(NonCancellable) { outputJob?.cancelAndJoin() }
             try { mediaCodec?.stop() } catch (_: Exception) {}
             try { mediaCodec?.release() } catch (_: Exception) {}
         }
     }
 
-    private suspend fun feedInput(gen: Int, mediaCodec: MediaCodec, packet: VideoPacket) {
-        var retries = 0
-        while (isSessionActive(gen)) {
-            try {
-                val inputIndex = mediaCodec.dequeueInputBuffer(DEQUEUE_TIMEOUT_US)
-                if (inputIndex >= 0) {
-                    val inputBuffer = mediaCodec.getInputBuffer(inputIndex)
-                    if (inputBuffer != null) {
-                        inputBuffer.clear()
-                        inputBuffer.put(packet.data)
-                        val flags = when {
-                            packet.isConfig -> MediaCodec.BUFFER_FLAG_CODEC_CONFIG
-                            packet.isKeyFrame -> MediaCodec.BUFFER_FLAG_KEY_FRAME
-                            else -> 0
-                        }
-                        mediaCodec.queueInputBuffer(inputIndex, 0, packet.data.size, packet.pts, flags)
-                        break
-                    }
-                } else {
-                    retries++
-                    if (retries > 30) {
-                        // After ~300ms of saturated buffers, drop this packet so we don't stall the stream flow
-                        Log.w(TAG, "Input buffers saturated, dropping frame to avoid stall")
-                        break
-                    }
-                    delay(5)
+    private fun feedInput(gen: Int, mediaCodec: MediaCodec, packet: VideoPacket): Boolean {
+        repeat(3) {
+            if (!isSessionActive(gen)) return false
+            val index = mediaCodec.dequeueInputBuffer(DEQUEUE_TIMEOUT_US)
+            if (index >= 0) {
+                val buffer = mediaCodec.getInputBuffer(index) ?: error("Video input buffer unavailable")
+                buffer.clear()
+                buffer.put(packet.data)
+                val flags = when {
+                    packet.isConfig -> MediaCodec.BUFFER_FLAG_CODEC_CONFIG
+                    packet.isKeyFrame -> MediaCodec.BUFFER_FLAG_KEY_FRAME
+                    else -> 0
                 }
-            } catch (e: Exception) {
-                if (isSessionActive(gen)) throw e
-                return
+                mediaCodec.queueInputBuffer(index, 0, packet.data.size, packet.pts, flags)
+                return true
             }
         }
+        return false
     }
 
     private fun drainOutput(gen: Int, mediaCodec: MediaCodec, bufferInfo: MediaCodec.BufferInfo) {
@@ -387,22 +378,6 @@ class VideoDecoder @Inject constructor() {
         isRunning.set(false)
         currentSurface = null
         decodeJob?.cancel()
-        decodeJob = null
-        releaseCodec()
-    }
-
-    @Synchronized
-    private fun releaseCodec() {
-        try {
-            codec?.stop()
-        } catch (e: Exception) {
-            Log.w(TAG, "Error stopping codec: ${e.message}")
-        }
-        try {
-            codec?.release()
-        } catch (e: Exception) {
-            Log.w(TAG, "Error releasing codec: ${e.message}")
-        }
         codec = null
     }
 }

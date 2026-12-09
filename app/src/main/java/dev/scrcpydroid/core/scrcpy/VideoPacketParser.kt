@@ -13,7 +13,9 @@ data class VideoPacket(
     val pts: Long,
     val isConfig: Boolean,
     val isKeyFrame: Boolean,
-    val data: ByteArray
+    val data: ByteArray,
+    val sequence: Long = 0,
+    val receivedAtNanos: Long = 0
 ) {
     override fun equals(other: Any?): Boolean {
         if (this === other) return true
@@ -49,6 +51,8 @@ class VideoPacketParser(
         private const val CODEC_ID_H264 = 0x68323634 // "h264"
         private const val CODEC_ID_H265 = 0x68323635 // "h265"
     }
+
+    private var sequence = 0L
 
     fun readHandshake(): DeviceInfo {
         // 1. Dummy byte (1B)
@@ -96,7 +100,9 @@ class VideoPacketParser(
             pts = pts,
             isConfig = isConfig,
             isKeyFrame = isKeyFrame,
-            data = data
+            data = data,
+            sequence = ++sequence,
+            receivedAtNanos = System.nanoTime()
         )
     }
 }

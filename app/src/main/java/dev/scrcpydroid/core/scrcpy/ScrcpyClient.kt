@@ -9,6 +9,9 @@ import dev.scrcpydroid.core.adb.AdbKeyManager
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.runInterruptible
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
@@ -65,7 +68,7 @@ class ScrcpyClient @Inject constructor(
     private var videoJob: Job? = null
     private val _videoPacketFlow = MutableSharedFlow<VideoPacket>(
         replay = 0,
-        extraBufferCapacity = 128,
+        extraBufferCapacity = 12,
         onBufferOverflow = BufferOverflow.DROP_OLDEST
     )
     @Volatile
@@ -152,6 +155,7 @@ class ScrcpyClient @Inject constructor(
                     android.util.Log.d(TAG, "Video stream opened on attempt $attempt")
                     break
                 } catch (e: Exception) {
+                    if (e is CancellationException) throw e
                     lastError = e
                 }
             }
@@ -203,7 +207,7 @@ class ScrcpyClient @Inject constructor(
             android.util.Log.d(TAG, "Reading scrcpy handshake...")
             val parser = VideoPacketParser(vStream.source)
             videoParser = parser
-            val info = parser.readHandshake()
+            val info = runInterruptible { parser.readHandshake() }
             deviceInfo = info
             android.util.Log.d(TAG, "Handshake received: $info")
 
@@ -212,7 +216,10 @@ class ScrcpyClient @Inject constructor(
             _state.value = ScrcpyState.Connected(info)
             startVideoReader(parser)
         } catch (e: Exception) {
-            if (e is CancellationException) throw e
+            if (e is CancellationException) {
+                withContext(NonCancellable) { disconnectInternal() }
+                throw e
+            }
             val errorMessage = e.message ?: "Scrcpy connection failed"
             android.util.Log.e(TAG, "Scrcpy connect error: $errorMessage", e)
             disconnectInternal()
@@ -455,8 +462,19 @@ class ScrcpyClient @Inject constructor(
                     cmds.add("input keyevent 223")
                 }
             }
-            if (cmds.isNotEmpty()) {
-                adbConnectionManager.currentDadb?.shell(cmds.joinToString(" ; "))
+            val device = adbConnectionManager.currentDadb
+            if (cmds.isNotEmpty() && device != null) {
+                val cleanupWatchdog = clientScope.launch {
+                    delay(1_000)
+                    runCatching { device.close() }
+                }
+                try {
+                    withTimeoutOrNull(750) {
+                        runInterruptible { device.shell(cmds.joinToString(" ; ")) }
+                    }
+                } finally {
+                    cleanupWatchdog.cancel()
+                }
             }
         } catch (e: Exception) {
             android.util.Log.w(TAG, "Failed running disconnect shell cleanup: ${e.message}")
