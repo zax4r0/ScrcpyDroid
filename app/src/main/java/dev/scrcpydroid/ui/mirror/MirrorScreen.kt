@@ -120,11 +120,16 @@ fun MirrorScreen(
     viewModel: MirrorViewModel = hiltViewModel()
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val audioNotice by viewModel.audioNotice.collectAsStateWithLifecycle()
+    val reconnectStatus by viewModel.reconnectStatus.collectAsStateWithLifecycle()
     val relayState by viewModel.relayState.collectAsStateWithLifecycle()
     var showDisconnectDialog by remember { mutableStateOf(false) }
     var showRelayInfoDialog by remember { mutableStateOf(false) }
 
     val context = LocalContext.current
+    LaunchedEffect(audioNotice, relayState.error) {
+        (relayState.error ?: audioNotice)?.let { Toast.makeText(context, it, Toast.LENGTH_LONG).show() }
+    }
     val view = LocalView.current
     val activity = context as? Activity
     val activityManager = remember(context) {
@@ -720,7 +725,7 @@ fun MirrorScreen(
                     )
                     Spacer(modifier = Modifier.width(10.dp))
                     Text(
-                        text = uiState.errorMessage ?: "Reconnecting...",
+                        text = reconnectStatus ?: uiState.errorMessage ?: "Connecting…",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurface,
                         fontWeight = FontWeight.Medium
@@ -861,7 +866,7 @@ fun MirrorScreen(
                                         Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
                                     }
                                 },
-                                enabled = !isConfiguringTarget,
+                                enabled = !isConfiguringTarget && relayState.lanRtspUrl != null,
                                 modifier = Modifier.fillMaxWidth(),
                                 shape = RoundedCornerShape(14.dp)
                             ) {
@@ -925,7 +930,7 @@ fun MirrorScreen(
                     ) {
                         Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             Text(
-                                text = "Target Stream URL (via ADB Reverse):",
+                                text = "Target stream URL",
                                 style = MaterialTheme.typography.labelMedium,
                                 fontWeight = FontWeight.Bold,
                                 color = MaterialTheme.colorScheme.primary
@@ -936,16 +941,17 @@ fun MirrorScreen(
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Text(
-                                    text = relayState.localRtspUrl,
+                                    text = relayState.lanRtspUrl ?: "Start the relay on Wi-Fi to get a URL",
                                     style = MaterialTheme.typography.bodySmall,
                                     fontWeight = FontWeight.SemiBold,
                                     modifier = Modifier.weight(1f)
                                 )
                                 FilledTonalIconButton(
                                     onClick = {
-                                        clipboardManager.setText(AnnotatedString(relayState.localRtspUrl))
+                                        relayState.lanRtspUrl?.let { clipboardManager.setText(AnnotatedString(it)) }
                                         Toast.makeText(context, "Copied to clipboard", Toast.LENGTH_SHORT).show()
                                     },
+                                    enabled = relayState.lanRtspUrl != null,
                                     modifier = Modifier.size(32.dp)
                                 ) {
                                     Icon(
@@ -956,20 +962,7 @@ fun MirrorScreen(
                                 }
                             }
 
-                            if (relayState.lanRtspUrl != null) {
-                                Spacer(modifier = Modifier.height(4.dp))
-                                Text(
-                                    text = "Wi-Fi LAN URL:",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = FontWeight.Bold,
-                                    color = MaterialTheme.colorScheme.secondary
-                                )
-                                Text(
-                                    text = relayState.lanRtspUrl ?: "",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    fontWeight = FontWeight.Medium
-                                )
-                            }
+
                         }
                     }
                 }
@@ -978,9 +971,10 @@ fun MirrorScreen(
                 Button(
                     onClick = {
                         viewModel.pushRelayStreamUrlToTarget()
-                        clipboardManager.setText(AnnotatedString(relayState.localRtspUrl))
-                        Toast.makeText(context, "Stream URL pushed to target phone & copied!", Toast.LENGTH_SHORT).show()
+                        relayState.lanRtspUrl?.let { clipboardManager.setText(AnnotatedString(it)) }
+                        Toast.makeText(context, "Stream URL copied. Sending to target…", Toast.LENGTH_SHORT).show()
                     },
+                    enabled = relayState.lanRtspUrl != null && uiState.isConnected,
                     shape = RoundedCornerShape(20.dp)
                 ) {
                     Icon(imageVector = Icons.Default.Send, contentDescription = null, modifier = Modifier.size(18.dp))

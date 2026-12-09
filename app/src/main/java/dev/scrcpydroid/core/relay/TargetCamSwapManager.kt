@@ -3,7 +3,7 @@ package dev.scrcpydroid.core.relay
 import android.content.Context
 import android.util.Log
 import dagger.hilt.android.qualifiers.ApplicationContext
-import dadb.Dadb
+import dev.scrcpydroid.core.adb.DeviceAdb
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -43,7 +43,7 @@ class TargetCamSwapManager @Inject constructor(
     private val _status = MutableStateFlow(TargetSwapStatus())
     val status: StateFlow<TargetSwapStatus> = _status.asStateFlow()
 
-    suspend fun checkTargetStatus(dadb: Dadb): TargetSwapStatus = withContext(Dispatchers.IO) {
+    suspend fun checkTargetStatus(dadb: DeviceAdb): TargetSwapStatus = withContext(Dispatchers.IO) {
         _status.update { it.copy(isChecking = true, error = null) }
         try {
             // 1. Check Root
@@ -106,7 +106,7 @@ class TargetCamSwapManager @Inject constructor(
     }
 
     suspend fun autoDeployAndConfigure(
-        dadb: Dadb,
+        dadb: DeviceAdb,
         rtspUrl: String = "rtsp://127.0.0.1:8554/live",
         onProgress: (String) -> Unit = {}
     ): Result<Unit> = withContext(Dispatchers.IO) {
@@ -189,7 +189,7 @@ class TargetCamSwapManager @Inject constructor(
         }
     }
 
-    suspend fun restartTargetApps(dadb: Dadb, onProgress: (String) -> Unit = {}): Result<Unit> = withContext(Dispatchers.IO) {
+    suspend fun restartTargetApps(dadb: DeviceAdb, onProgress: (String) -> Unit = {}): Result<Unit> = withContext(Dispatchers.IO) {
         try {
             onProgress("Restarting scoped target apps...")
             val killCmd = "su -c 'for p in $(pm list packages -3 | cut -d: -f2); do am force-stop \$p; done'"
@@ -201,7 +201,7 @@ class TargetCamSwapManager @Inject constructor(
         }
     }
 
-    suspend fun rebootTarget(dadb: Dadb, soft: Boolean = true): Result<Unit> = withContext(Dispatchers.IO) {
+    suspend fun rebootTarget(dadb: DeviceAdb, soft: Boolean = true): Result<Unit> = withContext(Dispatchers.IO) {
         try {
             if (soft) {
                 dadb.shell("su -c setprop ctl.restart zygote")

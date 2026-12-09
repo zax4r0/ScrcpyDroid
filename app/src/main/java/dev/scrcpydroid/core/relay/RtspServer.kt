@@ -21,10 +21,12 @@ import java.util.concurrent.atomic.AtomicInteger
 /**
  * Lightweight, zero-dependency RTSP Server for ScrcpyDroid.
  * Implements RFC 2326 (RTSP 1.0), RFC 3984 (H.264 over RTP), and RFC 3640 (AAC over RTP).
- * Supports TCP interleaved streaming (required for ADB reverse port-forwarding) and UDP.
+ * Supports TCP interleaved streaming and UDP.
  */
 class RtspServer(
     private val port: Int = 8554,
+    private val streamPath: String,
+    private val onError: (String) -> Unit,
     private val onRequestKeyFrame: () -> Unit = {},
     private val onClientCountChanged: (Int) -> Unit = {}
 ) {
@@ -80,6 +82,7 @@ class RtspServer(
                 }
             } catch (e: Exception) {
                 Log.e(TAG, "RTSP Server error", e)
+                if (isActive) onError("Could not start the relay listener: ${e.message}")
             } finally {
                 stop()
             }
@@ -307,9 +310,14 @@ class RtspServer(
                         reader.skip(contentLength.toLong())
                     }
 
+                    if (!isRelayRequestAllowed(method, uri, streamPath)) {
+                        sendResponse("RTSP/1.0 404 Not Found\r\nCSeq: $cseq\r\n\r\n")
+                        break
+                    }
+
                     when (method.uppercase()) {
                         "OPTIONS" -> handleOptions(cseq)
-                        "DESCRIBE" -> handleDescribe(cseq)
+                        "DESCRIBE" -> handleDescribe(cseq, uri)
                         "SETUP" -> handleSetup(cseq, uri, transport)
                         "PLAY" -> handlePlay(cseq)
                         "TEARDOWN" -> {
@@ -333,7 +341,7 @@ class RtspServer(
             sendResponse(response)
         }
 
-        private fun handleDescribe(cseq: String) {
+        private fun handleDescribe(cseq: String, uri: String) {
             val sps = spsBytes
             val pps = ppsBytes
             val spsBase64 = sps?.let { Base64.encodeToString(it, Base64.NO_WRAP) } ?: "Z00AKp2oHgCJ+WbgICAoAAADAAgAAAMBlCA="
@@ -364,6 +372,7 @@ class RtspServer(
 
             val response = "RTSP/1.0 200 OK\r\n" +
                     "CSeq: $cseq\r\n" +
+                    "Content-Base: ${uri.trimEnd('/')}/\r\n" +
                     "Content-Type: application/sdp\r\n" +
                     "Content-Length: ${sdp.toByteArray().size}\r\n\r\n" +
                     sdp
@@ -469,4 +478,12 @@ class RtspServer(
             } catch (_: Exception) {}
         }
     }
+}
+
+
+internal fun isRelayRequestAllowed(method: String, uri: String, streamPath: String): Boolean {
+    if (method.equals("OPTIONS", ignoreCase = true) && uri == "*") return true
+    val path = runCatching { java.net.URI(uri).rawPath }.getOrNull()
+    return path == streamPath || path == "$streamPath/" ||
+        path == "$streamPath/trackID=0" || path == "$streamPath/trackID=1"
 }

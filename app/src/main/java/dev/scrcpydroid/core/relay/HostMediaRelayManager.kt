@@ -4,7 +4,7 @@ import android.content.Context
 import android.util.Log
 import android.view.Surface
 import dagger.hilt.android.qualifiers.ApplicationContext
-import dadb.Dadb
+import dev.scrcpydroid.core.adb.DeviceAdb
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -35,18 +35,19 @@ class HostMediaRelayManager @Inject constructor(
     private var rtspServer: RtspServer? = null
     private var cameraStreamer: CameraStreamer? = null
     private var audioStreamer: AudioStreamer? = null
-    private var reverseStream: AutoCloseable? = null
+    private var streamPath = ""
+    private var targetConfigured = false
 
     init {
         updateNetworkUrls()
     }
 
     fun updateNetworkUrls() {
-        val lanIp = getLocalWifiIpAddress()
+        val lanIp = getLocalWifiIpAddress()?.takeIf { streamPath.isNotEmpty() }
         _relayState.update { current ->
             current.copy(
-                localRtspUrl = "rtsp://127.0.0.1:$RTSP_PORT/live",
-                lanRtspUrl = lanIp?.let { "rtsp://$it:$RTSP_PORT/live" }
+                localRtspUrl = "rtsp://127.0.0.1:$RTSP_PORT$streamPath",
+                lanRtspUrl = lanIp?.let { "rtsp://$it:$RTSP_PORT$streamPath" }
             )
         }
     }
@@ -56,15 +57,21 @@ class HostMediaRelayManager @Inject constructor(
     }
 
     @Synchronized
-    fun startRelay(dadb: Dadb? = null) {
+    fun startRelay() {
         if (_relayState.value.isStreaming) return
 
+        streamPath = "/live/" + java.util.UUID.randomUUID()
         updateNetworkUrls()
 
         try {
             // 1. Start RTSP Server
             val server = RtspServer(
                 port = RTSP_PORT,
+                streamPath = streamPath,
+                onError = { error ->
+                    stopRelay()
+                    reportError(error)
+                },
                 onRequestKeyFrame = {
                     cameraStreamer?.requestKeyFrame()
                 },
@@ -100,9 +107,6 @@ class HostMediaRelayManager @Inject constructor(
             audStreamer.start(scope)
             audioStreamer = audStreamer
 
-            // 4. Setup ADB Reverse Forwarding if ADB is connected
-            dadb?.let { setupAdbReverse(it) }
-
             _relayState.update {
                 it.copy(
                     isStreaming = true,
@@ -122,10 +126,8 @@ class HostMediaRelayManager @Inject constructor(
 
     @Synchronized
     fun stopRelay() {
-        try {
-            reverseStream?.close()
-        } catch (_: Exception) {}
-        reverseStream = null
+        targetConfigured = false
+        streamPath = ""
 
         cameraStreamer?.stop()
         cameraStreamer = null
@@ -142,6 +144,8 @@ class HostMediaRelayManager @Inject constructor(
                 isCameraActive = false,
                 isMicActive = false,
                 activeClients = 0,
+                lanRtspUrl = null,
+                localRtspUrl = "",
                 statusText = "Stopped"
             )
         }
@@ -161,31 +165,30 @@ class HostMediaRelayManager @Inject constructor(
         _relayState.update { it.copy(isMicMuted = newMuted) }
     }
 
-    /**
-     * Sets up ADB reverse port forwarding so the controlled device can reach
-     * the controller's RTSP feed via rtsp://127.0.0.1:8554/live.
-     */
-    fun setupAdbReverse(dadb: Dadb) {
-        scope.launch(Dispatchers.IO) {
-            try {
-                reverseStream?.close()
-                // Keep reverse forwarding stream open for the entire duration of the relay session
-                val stream = dadb.open("reverse:forward:tcp:$RTSP_PORT;tcp:$RTSP_PORT")
-                reverseStream = stream
-                Log.i(TAG, "ADB reverse port forwarding held open for port $RTSP_PORT")
-            } catch (e: Exception) {
-                Log.w(TAG, "ADB reverse via stream failed: ${e.message}")
-            }
+    fun reportError(message: String) {
+        _relayState.update { it.copy(error = message) }
+    }
+
+    fun onConnectionRestored(dadb: DeviceAdb?) {
+        if (!_relayState.value.isStreaming) return
+        val previous = _relayState.value.lanRtspUrl
+        updateNetworkUrls()
+        if (dadb != null && targetConfigured && previous != _relayState.value.lanRtspUrl) {
+            pushStreamUrlToTargetDevice(dadb)
         }
+    }
+
+    fun markTargetConfigured() {
+        targetConfigured = true
     }
 
     /**
      * Pushes the active stream URL to the target device's clipboard and config files.
      */
-    fun pushStreamUrlToTargetDevice(dadb: Dadb) {
+    fun pushStreamUrlToTargetDevice(dadb: DeviceAdb) {
         scope.launch(Dispatchers.IO) {
             try {
-                val url = _relayState.value.localRtspUrl
+                val url = _relayState.value.lanRtspUrl ?: error("Connect the controller to Wi-Fi to share the relay")
                 // Save to CamSwap official config file
                 dadb.shell("su -c 'mkdir -p /sdcard/DCIM/Camera1 /sdcard/DCIM/Camera'")
                 val cfg = "{\\\"injection_mode\\\":\\\"lsposed\\\",\\\"disable_module\\\":false,\\\"play_video_sound\\\":true,\\\"force_private_dir\\\":false,\\\"disable_toast\\\":false,\\\"enable_random_play\\\":false,\\\"enable_mic_hook\\\":true,\\\"mic_hook_mode\\\":\\\"mute\\\",\\\"enable_photo_fake\\\":true,\\\"notification_control_enabled\\\":false,\\\"overlay_control_enabled\\\":false,\\\"media_source_type\\\":\\\"stream\\\",\\\"stream_url\\\":\\\"$url\\\",\\\"stream_auto_reconnect\\\":true,\\\"stream_enable_local_fallback\\\":false,\\\"stream_transport_hint\\\":\\\"tcp\\\",\\\"stream_timeout_ms\\\":5000}"
@@ -196,9 +199,11 @@ class HostMediaRelayManager @Inject constructor(
 
                 // Copy to remote clipboard via Android service
                 dadb.shell("service call clipboard 2 s16 '$url' || cmd clipboard set '$url'")
+                markTargetConfigured()
                 Log.i(TAG, "CamSwap stream config pushed to target device")
             } catch (e: Exception) {
                 Log.e(TAG, "Failed to push stream URL to target device", e)
+                reportError(e.message ?: "Could not send the relay URL")
             }
         }
     }

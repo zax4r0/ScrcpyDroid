@@ -6,7 +6,7 @@ data class RelayState(
     val isMicActive: Boolean = false,
     val isFrontCamera: Boolean = true,
     val isMicMuted: Boolean = false,
-    val localRtspUrl: String = "rtsp://127.0.0.1:8554/live",
+    val localRtspUrl: String = "",
     val lanRtspUrl: String? = null,
     val localHttpUrl: String = "http://127.0.0.1:8080/live",
     val lanHttpUrl: String? = null,

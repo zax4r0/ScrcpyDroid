@@ -2,7 +2,7 @@ package dev.scrcpydroid.core.scrcpy
 
 import android.content.Context
 import dadb.AdbStream
-import dadb.Dadb
+import dev.scrcpydroid.core.adb.DeviceAdb
 import dagger.hilt.android.qualifiers.ApplicationContext
 import dev.scrcpydroid.core.adb.AdbConnectionManager
 import dev.scrcpydroid.core.adb.AdbKeyManager
@@ -54,6 +54,8 @@ class ScrcpyClient @Inject constructor(
 
     private val _state = MutableStateFlow<ScrcpyState>(ScrcpyState.Disconnected)
     val state: StateFlow<ScrcpyState> = _state.asStateFlow()
+    private val _audioNotice = MutableStateFlow<String?>(null)
+    val audioNotice = _audioNotice.asStateFlow()
 
     private var serverStream: AdbStream? = null
     private var videoStream: AdbStream? = null
@@ -85,16 +87,26 @@ class ScrcpyClient @Inject constructor(
     suspend fun connect(
         host: String,
         port: Int,
-        options: ScrcpyOptions = ScrcpyOptions()
+        options: ScrcpyOptions = ScrcpyOptions(),
+        expectedDeviceId: String = ""
     ) = withContext(Dispatchers.IO) {
+        var startupWatchdog: Job? = null
         try {
-            lastOptions = options
             disconnectInternal()
+            lastOptions = options
+            _audioNotice.value = null
             _state.value = ScrcpyState.Connecting
 
             // 2. Connect ADB
             val adbResult = adbConnectionManager.connect(host, port)
             val dadb = adbResult.getOrThrow()
+            startupWatchdog = clientScope.launch {
+                delay(15_000)
+                runCatching { dadb.close() }
+            }
+            if (expectedDeviceId.isNotBlank() && adbConnectionManager.deviceId != expectedDeviceId) {
+                throw IOException("The endpoint belongs to a different device")
+            }
 
             // Disable auto-rotate on controlled device so it follows controller device exclusively
             try {
@@ -126,22 +138,7 @@ class ScrcpyClient @Inject constructor(
             // 4. Update state to ServerStarting
             _state.value = ScrcpyState.ServerStarting
 
-            // 5. Build post-exit cleanup chain for server termination (even if disconnect is accidental or network loss)
-            val cleanupList = mutableListOf<String>()
-            if (options.dndOnDisconnect) {
-                cleanupList.add("cmd notification set_dnd none")
-                cleanupList.add("for s in 0 1 2 3 4 5; do cmd media_session volume --stream \$s --set 0; done")
-            }
-            if (options.lockOnDisconnect) {
-                cleanupList.add("input keyevent 223")
-            }
-            val cleanupChain = if (cleanupList.isNotEmpty()) {
-                " ; ( " + cleanupList.joinToString(" ; ") + " )"
-            } else ""
-
-            // Launch server via shell
-            val serverCmd = "CLASSPATH=${ScrcpyOptions.SERVER_PATH} app_process / com.genymobile.scrcpy.Server ${options.toServerArgs()}$cleanupChain"
-            android.util.Log.d(TAG, "Launching scrcpy-server: $serverCmd")
+            val serverCmd = "CLASSPATH=${ScrcpyOptions.SERVER_PATH} app_process / com.genymobile.scrcpy.Server ${options.toServerArgs()}"
             serverStream = adbConnectionManager.executeShell(serverCmd)
 
             // 6. Connect video stream with retry while server initializes
@@ -164,15 +161,12 @@ class ScrcpyClient @Inject constructor(
 
             // 7. Connect audio stream (if audioEnabled)
             if (options.audioEnabled) {
-                try {
-                    android.util.Log.d(TAG, "Opening audio stream to localabstract:scrcpy")
-                    val aStream = adbConnectionManager.openStream("localabstract:scrcpy")
-                    audioStream = aStream
-                    audioPlayer.start(aStream.source, clientScope)
-                    android.util.Log.d(TAG, "Audio stream opened and AudioPlayer started")
-                } catch (e: Exception) {
-                    android.util.Log.w(TAG, "Could not open audio stream: ${e.message}")
-                    audioStream = null
+                val stream = adbConnectionManager.openStream("localabstract:scrcpy")
+                audioStream = stream
+                audioPlayer.start(stream.source, clientScope, onUnavailable = {
+                    _audioNotice.value = it
+                }) {
+                    _audioNotice.value = "Target audio stopped: ${it.message ?: "stream closed"}"
                 }
             } else {
                 audioStream = null
@@ -213,23 +207,24 @@ class ScrcpyClient @Inject constructor(
             android.util.Log.d(TAG, "Handshake received: $info")
 
             // 10. Start background persistent video reader
-            startVideoReader(parser)
-
-            // 11. Update state to Connected with device info
+            if (_state.value is ScrcpyState.Error) throw IOException("A stream closed during startup")
             _state.value = ScrcpyState.Connected(info)
+            startVideoReader(parser)
         } catch (e: Exception) {
+            if (e is CancellationException) throw e
             val errorMessage = e.message ?: "Scrcpy connection failed"
             android.util.Log.e(TAG, "Scrcpy connect error: $errorMessage", e)
-            _state.value = ScrcpyState.Error(errorMessage)
             disconnectInternal()
+            _state.value = ScrcpyState.Error(errorMessage)
             throw e
+        } finally {
+            startupWatchdog?.cancel()
         }
     }
 
     private fun startVideoReader(parser: VideoPacketParser) {
         videoJob?.cancel()
         videoJob = clientScope.launch(Dispatchers.IO) {
-            _state.value = ScrcpyState.Streaming
             try {
                 while (isActive) {
                     val packet = parser.readPacket()
@@ -239,7 +234,7 @@ class ScrcpyClient @Inject constructor(
                     _videoPacketFlow.emit(packet)
                 }
             } catch (e: Exception) {
-                if (e !is CancellationException) {
+                if (e !is CancellationException && isActive) {
                     android.util.Log.e(TAG, "Video reader error: ${e.message}", e)
                     _state.value = ScrcpyState.Error(e.message ?: "Video stream error")
                 }
@@ -279,8 +274,8 @@ class ScrcpyClient @Inject constructor(
                     }
                 }
             } catch (e: Exception) {
-                if (e !is CancellationException) {
-                    android.util.Log.d(TAG, "Control reader loop ended: ${e.message}")
+                if (e !is CancellationException && isActive) {
+                    reportStreamFailure("Control", e)
                 }
             }
         }
@@ -292,9 +287,11 @@ class ScrcpyClient @Inject constructor(
 
     fun getControlWriter(): ControlMessageWriter? = controlWriter
 
-    fun getDadb(): Dadb? = adbConnectionManager.currentDadb
+    fun getDadb(): DeviceAdb? = adbConnectionManager.currentDadb
 
     fun getDeviceInfo(): DeviceInfo? = deviceInfo
+
+    fun getDeviceSerial(): String = adbConnectionManager.serial
 
     fun getDeviceId(): String = adbConnectionManager.deviceId
 
@@ -430,18 +427,25 @@ class ScrcpyClient @Inject constructor(
         }
     }
 
-    suspend fun disconnect() = withContext(Dispatchers.IO) {
-        disconnectInternal()
+    fun reportStreamFailure(stream: String, error: Exception) {
+        if (error !is CancellationException && _state.value !is ScrcpyState.Disconnected) {
+            _state.value = ScrcpyState.Error("$stream stream lost: ${error.message ?: "connection closed"}")
+        }
+    }
+
+    suspend fun disconnect(userRequested: Boolean = true) = withContext(Dispatchers.IO) {
+        _state.value = ScrcpyState.Disconnected
+        disconnectInternal(userRequested)
         _state.value = ScrcpyState.Disconnected
     }
 
     @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
-    private suspend fun disconnectInternal() {
+    private suspend fun disconnectInternal(userRequested: Boolean = false) {
         try {
             val opts = lastOptions
             val cmds = mutableListOf<String>()
-            cmds.add("settings put system accelerometer_rotation 1")
-            if (opts != null && (opts.dndOnDisconnect || opts.lockOnDisconnect)) {
+            if (userRequested) cmds.add("settings put system accelerometer_rotation 1")
+            if (userRequested && opts != null && (opts.dndOnDisconnect || opts.lockOnDisconnect)) {
                 if (opts.dndOnDisconnect) {
                     cmds.add("cmd notification set_dnd none")
                     cmds.add("for s in 0 1 2 3 4 5; do cmd media_session volume --stream \$s --set 0; done")

@@ -84,6 +84,7 @@ class ConnectionRepository @Inject constructor(
                     id = if (connection.id.isNotBlank()) connection.id else existing.id,
                     customName = existing.customName.ifBlank { connection.customName },
                     customSettings = existing.customSettings ?: connection.customSettings,
+                    discoveryId = connection.discoveryId.ifBlank { existing.discoveryId },
                     deviceName = if (connection.deviceName.isNotBlank() && connection.deviceName != "${connection.host}:${connection.port}") {
                         connection.deviceName
                     } else existing.deviceName.ifBlank { connection.deviceName },

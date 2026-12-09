@@ -10,6 +10,7 @@ import dev.scrcpydroid.core.ota.AppReleaseInfo
 import dev.scrcpydroid.core.ota.DownloadProgress
 import dev.scrcpydroid.core.ota.OtaUpdateManager
 import dev.scrcpydroid.core.ota.UpdateCheckResult
+import dev.scrcpydroid.core.scrcpy.MirrorSession
 import dev.scrcpydroid.core.scrcpy.ScrcpyClient
 import dev.scrcpydroid.core.scrcpy.ScrcpyState
 import dev.scrcpydroid.data.ConnectionRepository
@@ -63,8 +64,9 @@ sealed interface HomeNavigationEvent {
 @HiltViewModel
 class HomeViewModel @Inject constructor(
     private val scrcpyClient: ScrcpyClient,
-    private val connectionRepository: ConnectionRepository,
+    private val mirrorSession: MirrorSession,
     private val settingsRepository: SettingsRepository,
+    private val connectionRepository: ConnectionRepository,
     private val discoveryManager: DeviceDiscoveryManager,
     private val pairingManager: AdbPairingManager,
     private val otaUpdateManager: OtaUpdateManager
@@ -237,23 +239,7 @@ class HomeViewModel @Inject constructor(
         viewModelScope.launch {
             _uiState.update { it.copy(isConnecting = true, errorMessage = null) }
             try {
-                val options = settingsRepository.getOptionsForDevice(trimmedHost, portInt)
-                scrcpyClient.connect(trimmedHost, portInt, options)
-
-                val deviceInfo = scrcpyClient.getDeviceInfo()
-                val deviceName = deviceInfo?.name?.ifEmpty { trimmedHost } ?: trimmedHost
-                val deviceId = scrcpyClient.getDeviceId()
-
-                connectionRepository.addConnection(
-                    DeviceConnection(
-                        id = deviceId,
-                        host = trimmedHost,
-                        port = portInt,
-                        deviceName = deviceName,
-                        lastConnected = System.currentTimeMillis()
-                    )
-                )
-
+                mirrorSession.open(trimmedHost, portInt)
                 _navigationEvent.emit(HomeNavigationEvent.NavigateToMirror(trimmedHost, portInt))
             } catch (e: Exception) {
                 _uiState.update {

@@ -24,7 +24,8 @@ data class DeviceConnection(
     val deviceName: String = "",
     val customName: String = "",
     val lastConnected: Long = System.currentTimeMillis(),
-    val customSettings: DeviceSettings? = null
+    val customSettings: DeviceSettings? = null,
+    val discoveryId: String = ""
 ) {
     val uniqueKey: String
         get() = id.ifBlank { "${host}:${port}" }

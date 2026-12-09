@@ -25,7 +25,7 @@ class AudioPlayer @Inject constructor() {
     private var audioTrack: AudioTrack? = null
     private var playbackJob: Job? = null
 
-    fun start(source: BufferedSource, scope: CoroutineScope) {
+    fun start(source: BufferedSource, scope: CoroutineScope, onUnavailable: (String) -> Unit, onFailure: (Exception) -> Unit) {
         stop()
 
         val minBufferSize = AudioTrack.getMinBufferSize(
@@ -62,6 +62,11 @@ class AudioPlayer @Inject constructor() {
                 val codecId = source.readInt()
                 Log.d(TAG, "Audio stream started, codec ID: 0x${Integer.toHexString(codecId)}")
 
+                if (codecId == 0 || codecId == 1) {
+                    onUnavailable("Target audio capture unavailable")
+                    return@launch
+                }
+
                 // 2. Continuous packet reading
                 while (currentCoroutineContext().isActive) {
                     val ptsAndFlags = source.readLong()
@@ -72,11 +77,12 @@ class AudioPlayer @Inject constructor() {
                     track.write(pcmData, 0, pcmData.size)
                 }
             } catch (e: Exception) {
-                if (e !is CancellationException) {
+                if (e !is CancellationException && isActive) {
                     Log.w(TAG, "Audio playback loop ended: ${e.message}")
+                    onFailure(e)
                 }
             } finally {
-                stopTrack()
+                stopTrack(track)
             }
         }
     }
@@ -87,7 +93,9 @@ class AudioPlayer @Inject constructor() {
         stopTrack()
     }
 
-    private fun stopTrack() {
+    @Synchronized
+    private fun stopTrack(track: AudioTrack? = audioTrack) {
+        if (track !== audioTrack) return
         try {
             audioTrack?.apply {
                 if (playState == AudioTrack.PLAYSTATE_PLAYING) {

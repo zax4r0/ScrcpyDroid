@@ -25,7 +25,7 @@
 - 🔊 **Real-Time Audio Forwarding**: Streams raw 16-bit PCM stereo (48 kHz) audio directly through the controller device's speakers while muting the target phone (`audio_dup=false`).
 - 📡 **mDNS Zero-Conf Discovery**: Automatically discovers nearby devices advertising Wireless Debugging (`_adb-tls-connect`, `_adb-tls-pairing`, `_adb`) via Android `NsdManager`, intelligently filtering out the local device.
 - 🔐 **SPAKE2 Wireless Pairing**: Built-in Android 11+ Wireless Debugging pairing using standard 6-digit codes.
-- 🎯 **Full Touch & Gesture Forwarding**: Low-latency multi-touch injection with automatic coordinate scaling for differing aspect ratios and resolutions.
+- 🎯 **Full Touch & Gesture Forwarding**: Low-latency single-touch injection with automatic coordinate scaling for differing aspect ratios and resolutions.
 - 🔙 **Native Back Gesture Integration**: System back swipe gestures on the controller device are seamlessly injected as `KEYCODE_BACK` into the controlled device.
 - 🚫 **Local Status Bar Blocking**: Optional immersive mode protection (`systemGestureExclusionRects`) to prevent the controller's notification shade from dropping down during downward swipe gestures.
 - 🔄 **In-App OTA Updates**: Self-updater checking releases from GitHub and prompting seamless APK installation via `FileProvider`.
@@ -39,7 +39,7 @@
 | **UI Framework** | Jetpack Compose + Material 3 (BOM 2024.12.01) |
 | **Language & Concurrency** | Kotlin 2.1.0 + Coroutines & StateFlow |
 | **Dependency Injection** | Hilt 2.53.1 |
-| **ADB Wire Protocol** | [`dadb`](https://github.com/mobile-dev-inc/dadb) (Pure Kotlin ADB) |
+| **ADB Wire Protocol** | [`libadb-android`](https://github.com/MuntashirAkon/libadb-android) for transport, [`dadb`](https://github.com/mobile-dev-inc/dadb) for file sync helpers |
 | **Pairing & TLS** | [`libadb-android`](https://github.com/MuntashirAkon/libadb-android) (Android 11+ SPAKE2 & TLS) |
 | **Server Engine** | Official [`scrcpy-server.jar`](https://github.com/Genymobile/scrcpy) v3.1 |
 | **Video Decoding** | Android `MediaCodec` (`video/avc`, `video/hevc`) |
@@ -65,6 +65,12 @@
 ### 3. Connect & Mirror
 1. Under **Nearby Devices**, tap **Connect** next to your target device (or enter the IP and port directly).
 2. ScrcpyDroid will automatically push `scrcpy-server.jar`, start the server, establish video, audio, and control streams, and begin mirroring!
+
+### 4. Background sessions and target status
+
+- Allow notifications on the controller to see the active mirroring session, endpoint changes, and the Disconnect action. Switching apps releases the video decoder and leaves the transport owned by the foreground service.
+- Optionally install the same APK on the controlled phone and open **ScrcpyDroid Target**. Tap **Watch Wi-Fi changes** to receive local IP-change and disconnect alerts. Wireless Debugging remains managed by Android. The controller uses mDNS to find an updated Wireless Debugging endpoint and restart scrcpy if needed.
+- Camera and microphone relay uses a private per-session RTSP URL on Wi-Fi. The controller and target need a LAN route to one another. RTSP is unencrypted, and possession of the URL grants access to the stream.
 
 ---
 

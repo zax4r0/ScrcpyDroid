@@ -6,14 +6,9 @@ import android.net.nsd.NsdServiceInfo
 import android.net.wifi.WifiManager
 import android.util.Log
 import dagger.hilt.android.qualifiers.ApplicationContext
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.update
-import kotlinx.coroutines.launch
 import java.net.InetAddress
 import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
@@ -44,8 +39,6 @@ class DeviceDiscoveryManager @Inject constructor(
     private val wifiManager = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
     private var multicastLock: WifiManager.MulticastLock? = null
 
-    private val scope = CoroutineScope(Dispatchers.Default + SupervisorJob())
-
     private val _discoveredDevices = MutableStateFlow<List<DiscoveredDevice>>(emptyList())
     val discoveredDevices: StateFlow<List<DiscoveredDevice>> = _discoveredDevices.asStateFlow()
 
@@ -54,6 +47,7 @@ class DeviceDiscoveryManager @Inject constructor(
 
     private val activeListeners = ConcurrentHashMap<String, NsdManager.DiscoveryListener>()
     private val devicesMap = ConcurrentHashMap<String, DiscoveredDevice>()
+    private val pendingResolutions = ConcurrentHashMap<String, Any>()
 
     fun startDiscovery() {
         if (_isScanning.value) return
@@ -101,10 +95,9 @@ class DeviceDiscoveryManager @Inject constructor(
 
             override fun onServiceLost(serviceInfo: NsdServiceInfo) {
                 Log.d(TAG, "Service lost: ${serviceInfo.serviceName}")
-                val name = serviceInfo.serviceName
-                devicesMap.keys.filter { it.startsWith("${name}_") || it == name }.forEach {
-                    devicesMap.remove(it)
-                }
+                val key = serviceKey(serviceInfo.serviceName, serviceInfo.serviceType ?: serviceType)
+                pendingResolutions.remove(key)
+                devicesMap.remove(key)
                 _discoveredDevices.value = devicesMap.values.toList()
             }
         }
@@ -136,12 +129,17 @@ class DeviceDiscoveryManager @Inject constructor(
     }
 
     private fun resolveServiceSafely(serviceInfo: NsdServiceInfo) {
+        val requestedKey = serviceKey(serviceInfo.serviceName, serviceInfo.serviceType.orEmpty())
+        val request = Any()
+        pendingResolutions[requestedKey] = request
         val resolveListener = object : NsdManager.ResolveListener {
             override fun onResolveFailed(serviceInfo: NsdServiceInfo?, errorCode: Int) {
+                pendingResolutions.remove(requestedKey, request)
                 Log.w(TAG, "Resolve failed for ${serviceInfo?.serviceName}: error $errorCode")
             }
 
             override fun onServiceResolved(resolvedInfo: NsdServiceInfo) {
+                if (!pendingResolutions.remove(requestedKey, request)) return
                 val host: InetAddress? = resolvedInfo.host
                 val hostAddress = host?.hostAddress ?: return
                 val port = resolvedInfo.port
@@ -166,7 +164,7 @@ class DeviceDiscoveryManager @Inject constructor(
                     serviceType = resolvedInfo.serviceType ?: ""
                 )
 
-                val key = if (deviceId.isNotBlank()) "${deviceId}_${if (isPairing) "pair" else "connect"}" else "${resolvedInfo.serviceName}_${resolvedInfo.serviceType}"
+                val key = serviceKey(resolvedInfo.serviceName, resolvedInfo.serviceType)
                 devicesMap[key] = device
                 _discoveredDevices.value = devicesMap.values.toList()
                 Log.d(TAG, "Device resolved: $cleanName ($deviceId) at $hostAddress:$port (pairing=$isPairing)")
@@ -176,9 +174,13 @@ class DeviceDiscoveryManager @Inject constructor(
         try {
             nsdManager.resolveService(serviceInfo, resolveListener)
         } catch (e: Exception) {
+            pendingResolutions.remove(requestedKey, request)
             Log.e(TAG, "Error initiating resolve for ${serviceInfo.serviceName}", e)
         }
     }
+
+    private fun serviceKey(name: String, type: String): String =
+        "${name.lowercase()}_${type.trimEnd('.').lowercase()}"
 
     private fun extractDeviceId(raw: String): String {
         if (raw.startsWith("adb-", ignoreCase = true)) {
@@ -210,6 +212,9 @@ class DeviceDiscoveryManager @Inject constructor(
             }
         }
         activeListeners.clear()
+        pendingResolutions.clear()
+        devicesMap.clear()
+        _discoveredDevices.value = emptyList()
 
         try {
             if (multicastLock?.isHeld == true) {

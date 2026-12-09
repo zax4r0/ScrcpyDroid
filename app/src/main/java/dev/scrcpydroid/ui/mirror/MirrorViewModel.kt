@@ -14,12 +14,12 @@ import dev.scrcpydroid.core.relay.TargetCamSwapManager
 import dev.scrcpydroid.core.relay.TargetSwapStatus
 import dev.scrcpydroid.core.scrcpy.ControlMessageWriter
 import dev.scrcpydroid.core.scrcpy.DeviceInfo
+import dev.scrcpydroid.core.scrcpy.MirrorSession
 import dev.scrcpydroid.core.scrcpy.ScrcpyClient
 import dev.scrcpydroid.core.scrcpy.ScrcpyState
 import dev.scrcpydroid.data.SettingsRepository
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.Channel
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -27,7 +27,6 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import java.io.IOException
-import java.net.SocketException
 import javax.inject.Inject
 
 private data class TouchEventData(
@@ -54,6 +53,7 @@ data class MirrorUiState(
 @HiltViewModel
 class MirrorViewModel @Inject constructor(
     private val scrcpyClient: ScrcpyClient,
+    private val mirrorSession: MirrorSession,
     private val videoDecoder: VideoDecoder,
     private val settingsRepository: SettingsRepository,
     private val clipboardSyncManager: ClipboardSyncManager,
@@ -75,7 +75,8 @@ class MirrorViewModel @Inject constructor(
     val host: String? = savedStateHandle["host"]
     val port: Int = savedStateHandle["port"] ?: 5555
     private var lastAttachedSurface: Surface? = null
-    private var isReconnecting = false
+    val reconnectStatus = mirrorSession.status
+    val audioNotice = scrcpyClient.audioNotice
 
     private val touchChannel = Channel<TouchEventData>(capacity = 128)
 
@@ -132,8 +133,14 @@ class MirrorViewModel @Inject constructor(
                             it.copy(
                                 deviceInfo = state.deviceInfo,
                                 isConnected = true,
-                                errorMessage = null
+                                errorMessage = null,
+                                fps = scrcpyClient.getLastOptions()?.maxFps ?: it.fps
                             )
+                        }
+                        lastAttachedSurface?.takeIf { it.isValid }?.let {
+                            videoDecoder.stop()
+                            videoDecoder.clearConfig()
+                            startDecoding(it)
                         }
                     }
                     is ScrcpyState.Streaming -> {
@@ -153,7 +160,6 @@ class MirrorViewModel @Inject constructor(
                                 errorMessage = state.message
                             )
                         }
-                        autoReconnect()
                     }
                     is ScrcpyState.Disconnected -> {
                         _uiState.update {
@@ -180,9 +186,7 @@ class MirrorViewModel @Inject constructor(
     private fun autoConnect(host: String, port: Int) {
         viewModelScope.launch {
             try {
-                val options = settingsRepository.getOptionsForDevice(host, port, scrcpyClient.getDeviceId())
-                _uiState.update { it.copy(fps = options.maxFps) }
-                scrcpyClient.connect(host, port, options)
+                mirrorSession.open(host, port)
             } catch (e: Exception) {
                 Log.e(TAG, "Failed auto-connecting to $host:$port", e)
                 _uiState.update {
@@ -196,41 +200,20 @@ class MirrorViewModel @Inject constructor(
     }
 
     fun autoReconnect() {
-        val h = host
-        if (h.isNullOrBlank() || isReconnecting) return
-        isReconnecting = true
-
-        viewModelScope.launch {
-            try {
-                Log.i(TAG, "Connection lost, auto-reconnecting to $h:$port...")
-                _uiState.update { it.copy(isConnected = false, errorMessage = "Reconnecting...") }
-                videoDecoder.stop()
-                scrcpyClient.disconnect()
-                delay(400)
-                val options = settingsRepository.getOptionsForDevice(h, port, scrcpyClient.getDeviceId())
-                scrcpyClient.connect(h, port, options)
-                Log.i(TAG, "Auto-reconnect successful!")
-                _uiState.update { it.copy(isConnected = true, errorMessage = null) }
-                if (options.autoUnlockOnConnect) {
-                    scrcpyClient.unlockDevice(options.devicePassword)
-                }
-                val surface = lastAttachedSurface
-                if (surface != null && surface.isValid) {
-                    startDecoding(surface)
-                }
-            } catch (e: Exception) {
-                Log.w(TAG, "Auto-reconnect failed: ${e.message}")
-                _uiState.update { it.copy(errorMessage = "Connection lost. Tap to reconnect.") }
-            } finally {
-                isReconnecting = false
-            }
+        val surface = lastAttachedSurface
+        if (scrcpyClient.state.value is ScrcpyState.Connected && surface?.isValid == true) {
+            _uiState.update { it.copy(errorMessage = null) }
+            videoDecoder.stop()
+            startDecoding(surface)
+        } else {
+            mirrorSession.reconnect()
         }
     }
 
     private fun handleConnectionFailure(e: Throwable) {
-        if (e is SocketException || e is IOException) {
+        if (e is IOException) {
             Log.w(TAG, "Socket failure detected: ${e.message}")
-            autoReconnect()
+            scrcpyClient.reportStreamFailure("Control", e)
         }
     }
 
@@ -242,13 +225,16 @@ class MirrorViewModel @Inject constructor(
         val height = info?.height ?: 1920
         val packetFlow = scrcpyClient.getVideoPacketFlow()
         val initialConfig = scrcpyClient.getLastConfigPacket()?.data
-        videoDecoder.start(surface, codecMime, width, height, packetFlow, initialConfig)
+        videoDecoder.start(surface, codecMime, width, height, packetFlow, initialConfig) {
+            _uiState.update { state -> state.copy(errorMessage = "Video decoder failed. Tap to restart video.") }
+        }
 
         // Request a fresh IDR keyframe and config packet from scrcpy server
         resetVideo()
     }
 
     fun onSurfaceDestroyed() {
+        lastAttachedSurface = null
         videoDecoder.onSurfaceDestroyed()
     }
 
@@ -422,33 +408,11 @@ class MirrorViewModel @Inject constructor(
 
     fun onAppResumed() {
         clipboardSyncManager.onResumeOrFocus()
-        val currentState = scrcpyClient.state.value
-        if (currentState is ScrcpyState.Error || currentState is ScrcpyState.Disconnected) {
-            Log.i(TAG, "Resumed with disconnected state, auto-reconnecting to $host:$port")
-            autoReconnect()
-        } else {
-            resetVideo()
-            viewModelScope.launch(Dispatchers.IO) {
-                try {
-                    val h = host
-                    val options = if (h != null) settingsRepository.getOptionsForDevice(h, port, scrcpyClient.getDeviceId()) else settingsRepository.getOptions().first()
-                    if (options.autoUnlockOnConnect) {
-                        scrcpyClient.unlockDevice(options.devicePassword)
-                    }
-                } catch (e: Exception) {
-                    Log.w(TAG, "Failed resume unlock: ${e.message}")
-                }
-            }
-        }
+        if (scrcpyClient.state.value is ScrcpyState.Connected) resetVideo()
     }
 
     fun toggleHostRelay() {
-        if (relayState.value.isStreaming) {
-            hostMediaRelayManager.stopRelay()
-        } else {
-            val dadb = scrcpyClient.getDadb()
-            hostMediaRelayManager.startRelay(dadb)
-        }
+        mirrorSession.toggleRelay()
     }
 
     fun switchRelayCamera() {
@@ -484,9 +448,14 @@ class MirrorViewModel @Inject constructor(
                 onComplete(false, "No active ADB connection to target")
                 return@launch
             }
-            val url = relayState.value.localRtspUrl
+            val url = relayState.value.lanRtspUrl
+            if (url == null) {
+                onComplete(false, "Start the relay on Wi-Fi first")
+                return@launch
+            }
             val result = targetCamSwapManager.autoDeployAndConfigure(dadb, url)
             if (result.isSuccess) {
+                hostMediaRelayManager.markTargetConfigured()
                 onComplete(true, "Target Camera Swap configured! All apps scoped.")
             } else {
                 onComplete(false, result.exceptionOrNull()?.message ?: "Setup failed")
@@ -525,19 +494,14 @@ class MirrorViewModel @Inject constructor(
     }
 
     fun disconnect() {
-        viewModelScope.launch {
-            hostMediaRelayManager.stopRelay()
-            clipboardSyncManager.stop()
-            videoDecoder.stop()
-            videoDecoder.clearConfig()
-            scrcpyClient.disconnect()
-            _uiState.update { it.copy(isConnected = false) }
-        }
+        clipboardSyncManager.stop()
+        videoDecoder.stop()
+        videoDecoder.clearConfig()
+        mirrorSession.stop()
     }
 
     override fun onCleared() {
         super.onCleared()
-        hostMediaRelayManager.stopRelay()
         clipboardSyncManager.stop()
         videoDecoder.stop()
     }

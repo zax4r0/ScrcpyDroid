@@ -8,6 +8,7 @@ import android.view.Surface
 import dev.scrcpydroid.core.scrcpy.VideoPacket
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -81,7 +82,8 @@ class VideoDecoder @Inject constructor() {
         width: Int,
         height: Int,
         packetFlow: Flow<VideoPacket>,
-        initialConfig: ByteArray? = null
+        initialConfig: ByteArray? = null,
+        onFailure: (Exception) -> Unit = {}
     ) {
         if (initialConfig != null) {
             synchronized(this) {
@@ -108,11 +110,12 @@ class VideoDecoder @Inject constructor() {
         }
         decodeJob = CoroutineScope(Dispatchers.Default).launch {
             try {
-                runDecoder(gen, surface, codecMime, width, height, packetFlow, initialConfig)
+                coroutineScope { runDecoder(gen, surface, codecMime, width, height, packetFlow, initialConfig) }
             } catch (e: CancellationException) {
                 // Expected when decoding is stopped
             } catch (e: Exception) {
                 Log.e(TAG, "Error in video decoding loop", e)
+                if (generation == gen) onFailure(e)
             }
         }
     }
@@ -180,8 +183,7 @@ class VideoDecoder @Inject constructor() {
                             drainOutput(gen, newCodec, bufferInfo)
                         }
                     } else {
-                        Log.e(TAG, "Failed to create decoder on packet")
-                        return@collect
+                        throw IllegalStateException("Could not configure video decoder")
                     }
 
                     if (packet.isConfig) {
@@ -248,8 +250,8 @@ class VideoDecoder @Inject constructor() {
                     delay(5)
                 }
             } catch (e: Exception) {
-                Log.e(TAG, "Error queuing input buffer", e)
-                break
+                if (isSessionActive(gen)) throw e
+                return
             }
         }
     }
@@ -282,12 +284,7 @@ class VideoDecoder @Inject constructor() {
                     outputIndex = mediaCodec.dequeueOutputBuffer(bufferInfo, 0L)
                 }
             } catch (e: Exception) {
-                if (isSessionActive(gen)) {
-                    Log.w(TAG, "Decoder output failed, marking codec dead: ${e.message}")
-                    // Mark the decoder as not running so feedInput stops waiting on a dead codec
-                    // and the next start() performs a full rebuild instead of reusing it.
-                    isRunning.set(false)
-                }
+                if (isSessionActive(gen)) throw e
                 break
             }
         }
