@@ -93,7 +93,8 @@ class ScrcpyClient @Inject constructor(
         port: Int,
         options: ScrcpyOptions = ScrcpyOptions(),
         expectedDeviceId: String = "",
-        expectedSerial: String = ""
+        expectedSerial: String = "",
+        usbDeviceName: String? = null
     ) = withContext(Dispatchers.IO) {
         var startupWatchdog: Job? = null
         try {
@@ -103,7 +104,7 @@ class ScrcpyClient @Inject constructor(
             _state.value = ScrcpyState.Connecting
 
             // 2. Connect ADB
-            val adbResult = adbConnectionManager.connect(host, port)
+            val adbResult = adbConnectionManager.connect(host, port, usbDeviceName)
             val dadb = adbResult.getOrThrow()
             startupWatchdog = clientScope.launch {
                 delay(15_000)

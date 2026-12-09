@@ -4,6 +4,8 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dev.scrcpydroid.core.adb.AdbPairingManager
+import dev.scrcpydroid.core.adb.usb.UsbAdbManager
+import dev.scrcpydroid.core.adb.usb.UsbTarget
 import dev.scrcpydroid.core.discovery.DeviceDiscoveryManager
 import dev.scrcpydroid.core.discovery.DiscoveredDevice
 import dev.scrcpydroid.core.discovery.nearbyDevices
@@ -49,6 +51,7 @@ data class HomeUiState(
     val recentConnections: List<DeviceConnection> = emptyList(),
     // Discovery
     val discoveredDevices: List<DiscoveredDevice> = emptyList(),
+    val usbTargets: List<UsbTarget> = emptyList(),
     val isScanning: Boolean = false,
     // Pairing dialog
     val showPairingDialog: Boolean = false,
@@ -62,7 +65,7 @@ data class HomeUiState(
 )
 
 sealed interface HomeNavigationEvent {
-    data class NavigateToMirror(val host: String, val port: Int) : HomeNavigationEvent
+    data class NavigateToMirror(val host: String, val port: Int, val usbDeviceName: String? = null) : HomeNavigationEvent
 }
 
 @HiltViewModel
@@ -73,6 +76,7 @@ class HomeViewModel @Inject constructor(
     private val connectionRepository: ConnectionRepository,
     private val discoveryManager: DeviceDiscoveryManager,
     private val pairingManager: AdbPairingManager,
+    private val usb: UsbAdbManager,
     private val otaUpdateManager: OtaUpdateManager
 ) : ViewModel() {
 
@@ -128,6 +132,10 @@ class HomeViewModel @Inject constructor(
             }
         }
 
+        viewModelScope.launch {
+            usb.targets.collect { targets -> _uiState.update { it.copy(usbTargets = targets) } }
+        }
+
         // Start mDNS discovery automatically
         discoveryManager.startDiscovery()
 
@@ -136,6 +144,7 @@ class HomeViewModel @Inject constructor(
     }
 
     fun startDiscovery() {
+        usb.refresh()
         discoveryManager.stopDiscovery()
         discoveryManager.startDiscovery()
     }
@@ -246,19 +255,29 @@ class HomeViewModel @Inject constructor(
             return
         }
 
+        connectAndNavigate(HomeNavigationEvent.NavigateToMirror(trimmedHost, portInt)) {
+            mirrorSession.open(trimmedHost, portInt)
+        }
+    }
+
+    fun onConnectUsb(target: UsbTarget) {
+        connectAndNavigate(HomeNavigationEvent.NavigateToMirror("", 0, target.deviceName)) {
+            mirrorSession.openUsb(target.deviceName)
+        }
+    }
+
+    private fun connectAndNavigate(event: HomeNavigationEvent.NavigateToMirror, connect: suspend () -> Unit) {
         if (connectionRequest?.isActive == true) return
         connectionRequest = viewModelScope.launch {
             _uiState.update { it.copy(isConnecting = true, errorMessage = null) }
             try {
-                mirrorSession.open(trimmedHost, portInt)
-                _navigationEvent.emit(HomeNavigationEvent.NavigateToMirror(trimmedHost, portInt))
-            } catch (e: Exception) {
-                if (e is CancellationException) throw e
+                connect()
+                _navigationEvent.emit(event)
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
                 _uiState.update {
-                    it.copy(
-                        isConnecting = false,
-                        errorMessage = e.message ?: "Failed to connect to $trimmedHost:$portInt"
-                    )
+                    it.copy(isConnecting = false, errorMessage = error.message ?: "Connection failed")
                 }
             }
         }

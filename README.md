@@ -66,6 +66,14 @@
 1. Under **Nearby Devices**, tap **Connect** next to your target device (or enter the IP and port directly).
 2. ScrcpyDroid will automatically push `scrcpy-server.jar`, start the server, establish video, audio, and control streams, and begin mirroring!
 
+### USB cable
+
+Connect the phones with a USB data cable. The controller needs USB host (OTG)
+support and must take the host role. Enable **USB debugging** on the target,
+then choose **Connect over USB** on the controller's Connect screen. Approve
+USB access on the controller and the USB debugging prompt on the target.
+Mirroring and input work over the cable without a Wi-Fi connection.
+
 ### 4. Gaming mode
 
 Enable **Settings → Stream quality → Gaming mode**, then reconnect. The profile

@@ -7,6 +7,7 @@ import android.view.Display
 import android.util.Log
 import androidx.core.content.ContextCompat
 import dagger.hilt.android.qualifiers.ApplicationContext
+import dev.scrcpydroid.core.adb.usb.UsbAdbManager
 import dev.scrcpydroid.core.discovery.DeviceDiscoveryManager
 import dev.scrcpydroid.core.relay.HostMediaRelayManager
 import dev.scrcpydroid.core.target.TargetMonitorInstaller
@@ -22,6 +23,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -36,11 +38,13 @@ class MirrorSession @Inject constructor(
     private val connections: ConnectionRepository,
     private val settings: SettingsRepository,
     private val relay: HostMediaRelayManager,
-    private val targetMonitor: TargetMonitorInstaller
+    private val targetMonitor: TargetMonitorInstaller,
+    private val usb: UsbAdbManager
 ) {
     private val scope = CoroutineScope(Dispatchers.Main.immediate + SupervisorJob())
     private val transitions = SessionTransitions(scope)
     private var target: DeviceConnection? = null
+    private var usbDeviceName: String? = null
     private var retry: Job? = null
     private var monitorSetup: Job? = null
     private var monitorReady = false
@@ -52,7 +56,7 @@ class MirrorSession @Inject constructor(
     val endpointChange = _endpointChange.asStateFlow()
 
     fun toggleRelay() {
-        if (target == null) return
+        if (client.state.value !is ScrcpyState.Connected) return
         val intent = Intent(context, MirrorSessionService::class.java)
             .setAction(MirrorSessionService.ACTION_TOGGLE_RELAY)
         context.startService(intent)
@@ -66,6 +70,7 @@ class MirrorSession @Inject constructor(
         }
         scope.launch {
             discovery.discoveredDevices.collect {
+                if (usbDeviceName != null) return@collect
                 val current = target ?: return@collect
                 val endpoint = discoveredEndpoint(current) ?: return@collect
                 if (client.state.value is ScrcpyState.Error &&
@@ -75,15 +80,29 @@ class MirrorSession @Inject constructor(
                 }
             }
         }
+        scope.launch {
+            usb.targets.collect { targets ->
+                val cable = usbDeviceName ?: return@collect
+                if (transitions.isOpening || target == null || targets.any { it.deviceName == cable }) return@collect
+                if (!usb.isAttached(cable)) endDetachedUsbSession()
+            }
+        }
     }
 
-    suspend fun open(host: String, port: Int) {
+    suspend fun open(host: String, port: Int) = openTarget(host, port, null)
+
+    suspend fun openUsb(name: String) {
+        usb.requestPermission(name)
+        openTarget("", 0, name)
+    }
+
+    private suspend fun openTarget(host: String, port: Int, cable: String?) {
         retry?.cancel()
         transitions.open establish@ {
             val intent = Intent(context, MirrorSessionService::class.java)
             ContextCompat.startForegroundService(context, intent)
-            discovery.startDiscovery()
-            if (client.state.value is ScrcpyState.Connected &&
+            if (cable == null) discovery.startDiscovery()
+            if (client.state.value is ScrcpyState.Connected && usbDeviceName == cable &&
                 target?.let { it.host == host && it.port == port } == true
             ) return@establish
 
@@ -92,15 +111,24 @@ class MirrorSession @Inject constructor(
             monitorReady = false
             _monitorNotice.value = null
             target = null
+            usbDeviceName = cable
             _endpointChange.value = null
             _status.value = null
             try {
-                val saved = connections.getConnection(host, port)
-                val requested = saved ?: DeviceConnection(host = host, port = port)
-                connectSavedTarget(requested)
+                if (cable == null) {
+                    val saved = connections.getConnection(host, port)
+                    connectSavedTarget(saved ?: DeviceConnection(host = host, port = port))
+                } else {
+                    val serial = usb.serial(cable)
+                    val known = serial?.takeIf { it.isNotBlank() }?.let { id ->
+                        connections.getRecentConnections().first().firstOrNull { it.adbSerial == id || it.id == id }
+                    }
+                    connect(known?.copy(host = "", port = 0) ?: DeviceConnection(host = "", port = 0), cable)
+                }
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Exception) {
+                usbDeviceName = null
                 client.disconnect(userRequested = false)
                 context.stopService(intent)
                 throw error
@@ -141,13 +169,16 @@ class MirrorSession @Inject constructor(
         }
     }
 
-    private suspend fun connect(device: DeviceConnection): DeviceConnection {
+    private suspend fun connect(device: DeviceConnection, cable: String? = null): DeviceConnection {
         val options = settings.getOptionsForDevice(device.host, device.port, device.id)
         val effective = if (options.gamingMode) {
             val display = context.getSystemService(DisplayManager::class.java).getDisplay(Display.DEFAULT_DISPLAY)
             options.forDisplay(display?.supportedModes?.map { it.refreshRate }.orEmpty())
         } else options
-        client.connect(device.host, device.port, effective, expectedDeviceId = device.id, expectedSerial = device.adbSerial)
+        client.connect(
+            device.host, device.port, effective, expectedDeviceId = device.id,
+            expectedSerial = device.adbSerial, usbDeviceName = cable
+        )
         val observedId = discovery.discoveredDevices.value.firstOrNull {
             !it.isPairing && it.host == device.host && it.port == device.port
         }?.deviceId.orEmpty()
@@ -160,10 +191,12 @@ class MirrorSession @Inject constructor(
             discoveryId = device.discoveryId.ifBlank { observedId.ifBlank { client.getDeviceSerial() } }
         )
         target = verified
-        try {
-            connections.addConnection(verified)
-        } catch (error: java.io.IOException) {
-            android.util.Log.w("MirrorSession", "Could not save the new endpoint", error)
+        if (cable == null) {
+            try {
+                connections.addConnection(verified)
+            } catch (error: java.io.IOException) {
+                Log.w("MirrorSession", "Could not save the new endpoint", error)
+            }
         }
         relay.onConnectionRestored(client.getDadb())
         ensureTargetMonitor()
@@ -195,6 +228,27 @@ class MirrorSession @Inject constructor(
         retry = scope.launch {
             transitions.lock.withLock {
                 val device = target ?: return@withLock
+                val cable = usbDeviceName
+                if (cable != null) {
+                    val unplugged = !usb.isAttached(cable)
+                    _status.value = if (unplugged) "USB cable disconnected. Reconnect from the Connect screen."
+                        else "Reconnecting over USB…"
+                    if (!unplugged) {
+                        try {
+                            connect(device, cable)
+                            _status.value = null
+                            return@withLock
+                        } catch (error: CancellationException) {
+                            throw error
+                        } catch (error: Exception) {
+                            _status.value = error.message ?: "USB connection lost. Check the cable and tap to retry."
+                        }
+                    }
+                    client.disconnect(userRequested = false)
+                    if (unplugged) context.stopService(Intent(context, MirrorSessionService::class.java))
+                    return@withLock
+                }
+
                 discovery.startDiscovery()
                 for (wait in listOf(0L, 500L, 1_000L, 2_000L, 4_000L, 8_000L)) {
                     _status.value = "Waiting for ${device.displayName}…"
@@ -219,12 +273,27 @@ class MirrorSession @Inject constructor(
         }
     }
 
+    private fun endDetachedUsbSession() {
+        retry?.cancel()
+        monitorSetup?.cancel()
+        transitions.stop {
+            _status.value = "USB cable disconnected. Reconnect from the Connect screen."
+            relay.stopRelay()
+            try {
+                client.disconnect(userRequested = false)
+            } finally {
+                context.stopService(Intent(context, MirrorSessionService::class.java))
+            }
+        }
+    }
+
     fun stop() {
         retry?.cancel()
         monitorSetup?.cancel()
         transitions.stop {
             try {
                 target = null
+                usbDeviceName = null
                 _status.value = null
                 relay.stopRelay()
                 client.disconnect()

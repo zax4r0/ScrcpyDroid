@@ -12,16 +12,24 @@ import okio.sink
 import okio.source
 import java.io.File
 
-class DeviceAdb internal constructor(private val manager: AbsAdbConnectionManager) : AutoCloseable {
-    fun open(destination: String): AdbStream {
-        val connection = manager.adbConnection ?: throw IOException("ADB is disconnected")
-        val stream = connection.open(destination)
-        return object : AdbStream {
-            override val source = stream.openInputStream().source().buffer()
-            override val sink = stream.openOutputStream().sink().buffer()
-            override fun close() = stream.close()
-        }
-    }
+class DeviceAdb internal constructor(
+    private val openStream: (String) -> AdbStream,
+    private val closeTransport: () -> Unit
+) : AutoCloseable {
+    internal constructor(manager: AbsAdbConnectionManager) : this(
+        { destination ->
+            val connection = manager.adbConnection ?: throw IOException("ADB is disconnected")
+            val stream = connection.open(destination)
+            object : AdbStream {
+                override val source = stream.openInputStream().source().buffer()
+                override val sink = stream.openOutputStream().sink().buffer()
+                override fun close() = stream.close()
+            }
+        },
+        manager::close
+    )
+
+    fun open(destination: String): AdbStream = openStream(destination)
 
     fun shell(command: String): AdbShellResponse {
         val marker = "__scrcpydroid_exit__"
@@ -41,7 +49,7 @@ class DeviceAdb internal constructor(private val manager: AbsAdbConnectionManage
         }
     }
 
-    override fun close() = manager.close()
+    override fun close() = closeTransport()
 }
 
 

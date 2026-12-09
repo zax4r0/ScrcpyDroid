@@ -77,7 +77,8 @@ class MirrorViewModel @Inject constructor(
     val relayState: StateFlow<RelayState> = hostMediaRelayManager.relayState
     val targetSwapStatus: StateFlow<TargetSwapStatus> = targetCamSwapManager.status
 
-    val host: String? = savedStateHandle["host"]
+    val host: String? = savedStateHandle.get<String>("host")?.takeIf { it.isNotBlank() }
+    private val usbDeviceName: String? = savedStateHandle["usbDeviceName"]
     val port: Int = savedStateHandle["port"] ?: 5555
     private var lastAttachedSurface: Surface? = null
     val reconnectStatus = mirrorSession.status
@@ -187,8 +188,8 @@ class MirrorViewModel @Inject constructor(
         }
 
         // Auto-connect if not already connected
-        if (!host.isNullOrBlank() && scrcpyClient.state.value is ScrcpyState.Disconnected) {
-            autoConnect(host, port)
+        if ((host != null || usbDeviceName != null) && scrcpyClient.state.value is ScrcpyState.Disconnected) {
+            autoConnect()
         } else {
             // Already connected from HomeScreen
             val info = scrcpyClient.getDeviceInfo()
@@ -198,16 +199,17 @@ class MirrorViewModel @Inject constructor(
         }
     }
 
-    private fun autoConnect(host: String, port: Int) {
+    private fun autoConnect() {
         viewModelScope.launch {
             try {
-                mirrorSession.open(host, port)
+                if (usbDeviceName != null) mirrorSession.openUsb(usbDeviceName)
+                else host?.let { mirrorSession.open(it, port) }
             } catch (e: Exception) {
-                Log.e(TAG, "Failed auto-connecting to $host:$port", e)
+                Log.e(TAG, "Failed resuming mirror connection", e)
                 _uiState.update {
                     it.copy(
                         isConnected = false,
-                        errorMessage = e.message ?: "Failed to connect to $host:$port"
+                        errorMessage = e.message ?: "Failed to resume mirroring"
                     )
                 }
             }

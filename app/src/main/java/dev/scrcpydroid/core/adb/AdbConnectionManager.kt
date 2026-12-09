@@ -3,6 +3,7 @@ package dev.scrcpydroid.core.adb
 import android.os.Build
 import android.util.Log
 import dadb.AdbStream
+import dev.scrcpydroid.core.adb.usb.UsbAdbManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -26,7 +27,8 @@ sealed interface ConnectionState {
 
 @Singleton
 class AdbConnectionManager @Inject constructor(
-    private val pairingManager: AdbPairingManager
+    private val pairingManager: AdbPairingManager,
+    private val usb: UsbAdbManager
 ) {
     private val _connectionState = MutableStateFlow<ConnectionState>(ConnectionState.Disconnected)
     val connectionState: StateFlow<ConnectionState> = _connectionState.asStateFlow()
@@ -39,30 +41,24 @@ class AdbConnectionManager @Inject constructor(
     var serial: String = ""
         private set
 
-    suspend fun connect(host: String, port: Int): Result<DeviceAdb> = withContext(Dispatchers.IO) {
+    suspend fun connect(host: String, port: Int, usbDeviceName: String? = null): Result<DeviceAdb> = withContext(Dispatchers.IO) {
         try {
             _connectionState.value = ConnectionState.Connecting
             disconnectInternal()
 
-            val manager = pairingManager.newConnectionManager().apply {
-                // libadb defaults to API 1, which limits every ADB packet to 4 KiB.
-                setApi(Build.VERSION.SDK_INT)
-                setTimeout(5, TimeUnit.SECONDS)
-                setThrowOnUnauthorised(true)
-            }
-            val dadbInstance = DeviceAdb(manager)
+            val address = if (usbDeviceName == null) "$host:$port" else "USB target"
+            val dadbInstance = if (usbDeviceName != null) {
+                runInterruptible { usb.open(usbDeviceName) }
+            } else connectNetwork(host, port)
             dadb = dadbInstance
-            val connected = runInterruptible { manager.connect(host, port) }
-            if (!connected) throw IOException("ADB connection timed out")
-            Log.i("AdbConnection", "Negotiated ADB payload: ${manager.adbConnection?.maxData} bytes")
 
             val deviceName = try {
                 val shellResponse = runInterruptible { dadbInstance.shell("getprop ro.product.model") }
-                shellResponse.output.trim().ifEmpty { "$host:$port" }
+                shellResponse.output.trim().ifEmpty { address }
             } catch (error: CancellationException) {
                 throw error
             } catch (_: IOException) {
-                "$host:$port"
+                address
             }
 
             serial = readIdentity(dadbInstance, "getprop ro.serialno")
@@ -79,6 +75,24 @@ class AdbConnectionManager @Inject constructor(
             val errorMessage = e.message ?: "Failed to connect to $host:$port"
             _connectionState.value = ConnectionState.Error(errorMessage)
             Result.failure(e)
+        }
+    }
+
+    private suspend fun connectNetwork(host: String, port: Int): DeviceAdb {
+        val manager = pairingManager.newConnectionManager().apply {
+            setApi(Build.VERSION.SDK_INT)
+            setTimeout(5, TimeUnit.SECONDS)
+            setThrowOnUnauthorised(true)
+        }
+        try {
+            if (!runInterruptible { manager.connect(host, port) }) {
+                throw IOException("ADB connection timed out")
+            }
+            Log.i("AdbConnection", "Negotiated ADB payload: ${manager.adbConnection?.maxData} bytes")
+            return DeviceAdb(manager)
+        } catch (error: Exception) {
+            runCatching { manager.close() }
+            throw error
         }
     }
 

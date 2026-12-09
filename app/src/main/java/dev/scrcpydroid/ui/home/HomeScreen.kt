@@ -123,7 +123,7 @@ enum class HomeTab(val label: String, val icon: ImageVector) {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun HomeScreen(
-    onNavigateToMirror: (host: String, port: Int) -> Unit,
+    onNavigateToMirror: (host: String, port: Int, usbDeviceName: String?) -> Unit,
     onNavigateToSettings: () -> Unit,
     viewModel: HomeViewModel = hiltViewModel()
 ) {
@@ -141,7 +141,7 @@ fun HomeScreen(
         viewModel.navigationEvent.collect { event ->
             when (event) {
                 is HomeNavigationEvent.NavigateToMirror -> {
-                    onNavigateToMirror(event.host, event.port)
+                    onNavigateToMirror(event.host, event.port, event.usbDeviceName)
                 }
             }
         }
@@ -427,6 +427,28 @@ fun HomeScreen(
                                         Spacer(modifier = Modifier.width(6.dp))
                                         Text("Pair Code", fontWeight = FontWeight.SemiBold)
                                     }
+                                }
+                            }
+                        }
+                    }
+
+                    item {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text("USB cable", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                            if (uiState.usbTargets.isEmpty()) {
+                                Text(
+                                    "Plug in a USB data cable and enable USB debugging on the target phone.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            uiState.usbTargets.forEach { target ->
+                                OutlinedButton(
+                                    onClick = { viewModel.onConnectUsb(target) },
+                                    enabled = !uiState.isConnecting,
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text("Connect over USB · ${target.label}")
                                 }
                             }
                         }

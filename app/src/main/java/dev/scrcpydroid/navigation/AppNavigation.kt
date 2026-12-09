@@ -15,7 +15,7 @@ import kotlinx.serialization.Serializable
 data object HomeRoute
 
 @Serializable
-data class MirrorRoute(val host: String, val port: Int)
+data class MirrorRoute(val host: String, val port: Int, val usbDeviceName: String? = null)
 
 @Serializable
 data object SettingsRoute
@@ -32,8 +32,8 @@ fun AppNavHost(
     ) {
         composable<HomeRoute> {
             HomeScreen(
-                onNavigateToMirror = { host, port ->
-                    navController.navigate(MirrorRoute(host = host, port = port))
+                onNavigateToMirror = { host, port, usbDeviceName ->
+                    navController.navigate(MirrorRoute(host = host, port = port, usbDeviceName = usbDeviceName))
                 },
                 onNavigateToSettings = {
                     navController.navigate(SettingsRoute)
