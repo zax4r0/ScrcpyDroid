@@ -1,15 +1,19 @@
 package dev.scrcpydroid.core.discovery
 
 import android.content.Context
+import android.net.ConnectivityManager
 import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
 import android.net.wifi.WifiManager
+import android.os.Build
 import android.util.Log
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import java.net.InetAddress
+import java.net.Inet4Address
+import java.net.NetworkInterface
 import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -37,6 +41,7 @@ class DeviceDiscoveryManager @Inject constructor(
 
     private val nsdManager = context.getSystemService(Context.NSD_SERVICE) as NsdManager
     private val wifiManager = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+    private val connectivity = context.getSystemService(ConnectivityManager::class.java)
     private var multicastLock: WifiManager.MulticastLock? = null
 
     private val _discoveredDevices = MutableStateFlow<List<DiscoveredDevice>>(emptyList())
@@ -89,16 +94,18 @@ class DeviceDiscoveryManager @Inject constructor(
             }
 
             override fun onServiceFound(serviceInfo: NsdServiceInfo) {
+                if (activeListeners[serviceType] !== this) return
                 Log.d(TAG, "Service found: ${serviceInfo.serviceName} (${serviceInfo.serviceType})")
                 resolveServiceSafely(serviceInfo)
             }
 
             override fun onServiceLost(serviceInfo: NsdServiceInfo) {
+                if (activeListeners[serviceType] !== this) return
                 Log.d(TAG, "Service lost: ${serviceInfo.serviceName}")
                 val key = serviceKey(serviceInfo.serviceName, serviceInfo.serviceType ?: serviceType)
                 pendingResolutions.remove(key)
                 devicesMap.remove(key)
-                _discoveredDevices.value = devicesMap.values.toList()
+                publishDevices()
             }
         }
 
@@ -110,23 +117,29 @@ class DeviceDiscoveryManager @Inject constructor(
         }
     }
 
-    private fun isLocalAddress(host: String): Boolean {
-        try {
-            val interfaces = java.net.NetworkInterface.getNetworkInterfaces() ?: return false
-            val cleanHost = host.removePrefix("/").split("%")[0]
-            for (iface in interfaces) {
-                for (addr in iface.inetAddresses) {
-                    val cleanAddr = (addr.hostAddress ?: "").removePrefix("/").split("%")[0]
-                    if (cleanAddr.isNotEmpty() && (cleanAddr == cleanHost || cleanHost == "127.0.0.1" || cleanHost == "::1")) {
-                        return true
-                    }
-                }
-            }
-        } catch (e: Exception) {
-            Log.w(TAG, "Error checking local address: ${e.message}")
+    private fun localAddresses(): Set<InetAddress> = buildSet {
+        @Suppress("DEPRECATION")
+        for (network in connectivity.allNetworks) {
+            connectivity.getLinkProperties(network)?.linkAddresses?.forEach { add(it.address) }
         }
-        return false
+        // Also include interfaces that aren't represented by an Android Network.
+        try {
+            NetworkInterface.getNetworkInterfaces()?.let { interfaces ->
+                for (networkInterface in interfaces) addAll(networkInterface.inetAddresses.toList())
+            }
+        } catch (error: java.net.SocketException) {
+            Log.w(TAG, "Could not enumerate local interfaces", error)
+        }
     }
+
+    private fun publishDevices() {
+        val local = localAddresses()
+        _discoveredDevices.value = devicesMap.values.filterNot { isSelfAddress(it.host, local) }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun resolvedAddresses(service: NsdServiceInfo): List<InetAddress> =
+        if (Build.VERSION.SDK_INT >= 34) service.hostAddresses else listOfNotNull(service.host)
 
     private fun resolveServiceSafely(serviceInfo: NsdServiceInfo) {
         val requestedKey = serviceKey(serviceInfo.serviceName, serviceInfo.serviceType.orEmpty())
@@ -140,19 +153,21 @@ class DeviceDiscoveryManager @Inject constructor(
 
             override fun onServiceResolved(resolvedInfo: NsdServiceInfo) {
                 if (!pendingResolutions.remove(requestedKey, request)) return
-                val host: InetAddress? = resolvedInfo.host
-                val hostAddress = host?.hostAddress ?: return
+                val addresses = resolvedAddresses(resolvedInfo)
                 val port = resolvedInfo.port
-                if (port <= 0) return
-
-                // Ignore own device
-                if (isLocalAddress(hostAddress)) {
-                    Log.d(TAG, "Ignoring local/own device at $hostAddress:$port (${resolvedInfo.serviceName})")
+                if (port !in 1..65535) return
+                val local = localAddresses()
+                if (addresses.any { isSelfAddress(it, local) }) {
+                    devicesMap.remove(requestedKey)
+                    publishDevices()
                     return
                 }
 
+                val host = addresses.firstOrNull { it is Inet4Address } ?: addresses.firstOrNull()
+                val hostAddress = host?.hostAddress ?: return
+
                 val isPairing = resolvedInfo.serviceType?.contains("pairing", ignoreCase = true) == true
-                val cleanName = cleanServiceName(resolvedInfo.serviceName)
+                val cleanName = scanDeviceName(resolvedInfo.attributes, resolvedInfo.serviceName)
                 val deviceId = extractDeviceId(resolvedInfo.serviceName ?: "")
 
                 val device = DiscoveredDevice(
@@ -164,9 +179,8 @@ class DeviceDiscoveryManager @Inject constructor(
                     serviceType = resolvedInfo.serviceType ?: ""
                 )
 
-                val key = serviceKey(resolvedInfo.serviceName, resolvedInfo.serviceType)
-                devicesMap[key] = device
-                _discoveredDevices.value = devicesMap.values.toList()
+                devicesMap[requestedKey] = device
+                publishDevices()
                 Log.d(TAG, "Device resolved: $cleanName ($deviceId) at $hostAddress:$port (pairing=$isPairing)")
             }
         }
@@ -193,25 +207,18 @@ class DeviceDiscoveryManager @Inject constructor(
         return ""
     }
 
-    private fun cleanServiceName(raw: String): String {
-        return raw.replace(Regex("._adb.*"), "")
-            .replace(Regex("._tcp.*"), "")
-            .replace("_", " ")
-            .trim()
-            .ifEmpty { raw }
-    }
-
     fun stopDiscovery() {
         if (!_isScanning.value) return
 
-        activeListeners.forEach { (type, listener) ->
+        val listeners = activeListeners.toMap()
+        activeListeners.clear()
+        listeners.forEach { (type, listener) ->
             try {
                 nsdManager.stopServiceDiscovery(listener)
             } catch (e: Exception) {
                 Log.w(TAG, "Error stopping discovery for $type: ${e.message}")
             }
         }
-        activeListeners.clear()
         pendingResolutions.clear()
         devicesMap.clear()
         _discoveredDevices.value = emptyList()
@@ -227,4 +234,20 @@ class DeviceDiscoveryManager @Inject constructor(
 
         _isScanning.value = false
     }
+}
+
+
+internal fun isSelfAddress(address: InetAddress, local: Set<InetAddress>): Boolean =
+    address.isAnyLocalAddress || address.isLoopbackAddress || address in local
+
+private fun isSelfAddress(host: String, local: Set<InetAddress>): Boolean =
+    local.any { it.hostAddress?.substringBefore('%') == host.substringBefore('%') }
+
+internal fun scanDeviceName(attributes: Map<String, ByteArray>, instance: String): String {
+    val values = attributes.mapKeys { it.key.lowercase() }
+    for (key in listOf("given_name", "name", "product_model", "model")) {
+        val label = values[key]?.decodeToString()?.trim()
+        if (!label.isNullOrBlank() && label.none { it.isISOControl() || it == '\uFFFD' }) return label
+    }
+    return instance.substringBefore("._adb").trim().ifBlank { "Android device" }
 }

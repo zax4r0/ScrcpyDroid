@@ -23,6 +23,7 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -108,7 +109,20 @@ class HomeViewModel @Inject constructor(
 
         // Collect discovered devices from mDNS
         viewModelScope.launch {
-            discoveryManager.discoveredDevices.collect { devices ->
+            discoveryManager.discoveredDevices.combine(connectionRepository.getRecentConnections()) { devices, saved ->
+                devices.map { device ->
+                    val known = saved.firstOrNull {
+                        (device.deviceId.isNotBlank() && device.deviceId.equals(it.discoveryId, ignoreCase = true)) ||
+                            (device.host == it.host && device.port == it.port)
+                    }
+                    val name = known?.customName?.takeIf { it.isNotBlank() }
+                        ?: known?.deviceName?.takeIf {
+                            it.isNotBlank() && device.name.startsWith("adb-", ignoreCase = true)
+                        }
+                        ?: device.name
+                    device.copy(name = name)
+                }
+            }.collect { devices ->
                 _uiState.update { it.copy(discoveredDevices = devices) }
             }
         }
@@ -120,13 +134,14 @@ class HomeViewModel @Inject constructor(
         }
 
         // Start mDNS discovery automatically
-        startDiscovery()
+        discoveryManager.startDiscovery()
 
         // Check for OTA update in background
         checkForUpdates()
     }
 
     fun startDiscovery() {
+        discoveryManager.stopDiscovery()
         discoveryManager.startDiscovery()
     }
 
