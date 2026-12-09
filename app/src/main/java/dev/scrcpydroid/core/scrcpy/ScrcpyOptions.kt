@@ -18,11 +18,12 @@ data class ScrcpyOptions(
     val autoWakeOnConnect: Boolean = true,
     val clipboardSync: Boolean = true,
     val autoUnlockOnConnect: Boolean = true,
-    val devicePassword: String = ""
+    val devicePassword: String = "",
+    val gamingMode: Boolean = false
 ) {
     companion object {
         const val SCRCPY_VERSION = "3.1"
-        const val SERVER_PATH = "/data/local/tmp/scrcpy-server.jar"
+        const val SERVER_PATH = "/data/local/tmp/scrcpydroid-server-3.1.jar"
 
         fun buildUnlockCommand(password: String?): String {
             val wakeAndBouncer = "input keyevent 224 ; sleep 0.15 ; wm dismiss-keyguard ; sleep 0.15 ; input keyevent 82 ; sleep 0.2 ; input swipe 500 1600 500 600 150"
@@ -36,7 +37,24 @@ data class ScrcpyOptions(
         }
     }
 
-    fun toServerArgs(): String = buildString {
+    fun forDisplay(refreshRates: List<Float>): ScrcpyOptions {
+        if (!gamingMode) return this
+        val refresh = refreshRates.maxOrNull() ?: 120f
+        val targetFps = when {
+            refresh >= 119f -> 120
+            refresh >= 89f -> 90
+            refresh >= 59f -> 60
+            else -> 30
+        }
+        return copy(
+            maxSize = if (maxSize > 0) minOf(1280, maxSize) else 1280,
+            videoBitRate = minOf(4_000_000, videoBitRate),
+            maxFps = targetFps,
+            videoCodec = VideoCodec.H264
+        )
+    }
+
+    fun toServerArgs(sessionId: String = "-1"): String = buildString {
         append(SCRCPY_VERSION)
         append(" tunnel_forward=true")
         append(" video=true")
@@ -51,6 +69,7 @@ data class ScrcpyOptions(
         append(" video_bit_rate=$videoBitRate")
         append(" max_fps=$maxFps")
         append(" video_codec=${videoCodec.id}")
+        if (gamingMode) append(" video_codec_options=frame-rate=$maxFps,max-bframes=0,latency=1,i-frame-interval=1")
         append(" send_dummy_byte=true")
         append(" send_device_meta=true")
         append(" send_frame_meta=true")
@@ -59,7 +78,7 @@ data class ScrcpyOptions(
         append(" show_touches=$showTouches")
         append(" power_off_on_close=$powerOffOnClose")
         append(" clipboard_autosync=$clipboardSync")
-        append(" scid=-1")
+        append(" scid=$sessionId")
     }
 }
 

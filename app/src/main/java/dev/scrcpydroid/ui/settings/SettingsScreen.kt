@@ -254,6 +254,16 @@ fun SettingsContent(
                     )
                 ) {
                     Column(modifier = Modifier.fillMaxWidth()) {
+                        ListItem(
+                            headlineContent = { Text("Gaming mode", fontWeight = FontWeight.Medium) },
+                            supportingContent = {
+                                Text("Up to 120 FPS with a 90 FPS fallback on supported displays. Limits H.264 video to 1280 px and 4 Mbps. Applies on next connection.")
+                            },
+                            trailingContent = {
+                                Switch(checked = uiState.gamingMode, onCheckedChange = viewModel::setGamingMode)
+                            },
+                            colors = ListItemDefaults.colors(containerColor = Color.Transparent)
+                        )
                         // Resolution
                         var resolutionExpanded by remember { mutableStateOf(false) }
                         ListItem(

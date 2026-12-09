@@ -298,7 +298,7 @@ fun MirrorScreen(
 
             TouchInterceptor(
                 modifier = Modifier.fillMaxSize(),
-                onTouchEvent = { action, localX, localY, pressure ->
+                onTouchEvent = { action, pointerId, localX, localY, pressure ->
                     // Map container coordinates to video surface coordinates
                     val clampedX = (localX - offsetX).coerceIn(0f, videoWidthPx)
                     val clampedY = (localY - offsetY).coerceIn(0f, videoHeightPx)
@@ -313,7 +313,9 @@ fun MirrorScreen(
                         }
                         2 -> { // ACTION_MOVE
                             val start = dragStartY
-                            if (start != null && start < (containerHeightPx * 0.15f) && !notificationTriggered) {
+                            if (!uiState.gamingMode && start != null &&
+                                start < (containerHeightPx * 0.15f) && !notificationTriggered
+                            ) {
                                 if (localY - start > 50f) {
                                     viewModel.expandNotificationPanel()
                                     notificationTriggered = true
@@ -328,6 +330,7 @@ fun MirrorScreen(
 
                     viewModel.onTouchEvent(
                         action = action,
+                        pointerId = pointerId,
                         x = scaledX,
                         y = scaledY,
                         pressure = pressure
@@ -340,6 +343,7 @@ fun MirrorScreen(
                 ) {
                     VideoSurface(
                         modifier = Modifier.size(videoWidthDp, videoHeightDp),
+                        preferredFps = if (uiState.gamingMode) uiState.fps else 0,
                         onSurfaceAvailable = { surface ->
                             viewModel.startDecoding(surface)
                         },
@@ -422,7 +426,7 @@ fun MirrorScreen(
                             color = MaterialTheme.colorScheme.primaryContainer
                         ) {
                             Text(
-                                text = "${uiState.fps} FPS",
+                                text = uiState.renderedFps?.let { "$it FPS · ${uiState.fps} cap" } ?: "${uiState.fps} FPS cap",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onPrimaryContainer,
                                 fontWeight = FontWeight.Bold,

@@ -28,6 +28,7 @@ class SettingsRepository @Inject constructor(
     private val connectionRepository: ConnectionRepository
 ) {
     object Keys {
+        val GAMING_MODE = booleanPreferencesKey("gaming_mode")
         val MAX_SIZE = intPreferencesKey("max_size")
         val VIDEO_BIT_RATE = intPreferencesKey("video_bit_rate")
         val MAX_FPS = intPreferencesKey("max_fps")
@@ -81,6 +82,7 @@ class SettingsRepository @Inject constructor(
             }
 
             ScrcpyOptions(
+                gamingMode = preferences[Keys.GAMING_MODE] ?: false,
                 maxSize = maxSize,
                 videoBitRate = videoBitRate,
                 maxFps = maxFps,
@@ -110,6 +112,7 @@ class SettingsRepository @Inject constructor(
         }
     }
 
+    suspend fun updateGamingMode(enabled: Boolean) = updateOption(Keys.GAMING_MODE, enabled)
     suspend fun updateMaxSize(size: Int) = updateOption(Keys.MAX_SIZE, size)
     suspend fun updateVideoBitRate(bitRate: Int) = updateOption(Keys.VIDEO_BIT_RATE, bitRate)
     suspend fun updateMaxFps(fps: Int) = updateOption(Keys.MAX_FPS, fps)

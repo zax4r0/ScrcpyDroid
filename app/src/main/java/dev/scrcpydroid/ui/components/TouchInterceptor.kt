@@ -13,28 +13,33 @@ import androidx.compose.ui.input.pointer.pointerInteropFilter
 @Composable
 fun TouchInterceptor(
     modifier: Modifier = Modifier,
-    onTouchEvent: (action: Int, x: Float, y: Float, pressure: Float) -> Unit,
+    onTouchEvent: (action: Int, pointerId: Long, x: Float, y: Float, pressure: Float) -> Unit,
     content: @Composable () -> Unit
 ) {
     val currentOnTouchEvent by rememberUpdatedState(onTouchEvent)
 
     Box(
         modifier = modifier.pointerInteropFilter { motionEvent ->
-            when (motionEvent.actionMasked) {
-                MotionEvent.ACTION_DOWN,
-                MotionEvent.ACTION_MOVE,
-                MotionEvent.ACTION_UP,
-                MotionEvent.ACTION_CANCEL -> {
-                    currentOnTouchEvent(
-                        motionEvent.actionMasked,
-                        motionEvent.x,
-                        motionEvent.y,
-                        motionEvent.pressure
-                    )
-                    true
-                }
-                else -> false
+            val action = motionEvent.actionMasked
+            fun forward(index: Int, pointerAction: Int) {
+                currentOnTouchEvent(
+                    pointerAction,
+                    motionEvent.getPointerId(index).toLong(),
+                    motionEvent.getX(index),
+                    motionEvent.getY(index),
+                    motionEvent.getPressure(index)
+                )
             }
+            when (action) {
+                MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN ->
+                    forward(motionEvent.actionIndex, action)
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP ->
+                    forward(motionEvent.actionIndex, action)
+                MotionEvent.ACTION_MOVE, MotionEvent.ACTION_CANCEL ->
+                    for (index in 0 until motionEvent.pointerCount) forward(index, action)
+                else -> return@pointerInteropFilter false
+            }
+            true
         }
     ) {
         content()

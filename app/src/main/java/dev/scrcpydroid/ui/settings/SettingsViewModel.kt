@@ -15,6 +15,7 @@ import kotlinx.coroutines.launch
 import javax.inject.Inject
 
 data class SettingsUiState(
+    val gamingMode: Boolean = false,
     val maxSize: Int = 1920,
     val videoBitRate: Int = 8_000_000,
     val maxFps: Int = 60,
@@ -55,6 +56,7 @@ class SettingsViewModel @Inject constructor(
             settingsRepository.getOptions().collect { options ->
                 _uiState.update {
                     it.copy(
+                        gamingMode = options.gamingMode,
                         maxSize = options.maxSize,
                         videoBitRate = options.videoBitRate,
                         maxFps = options.maxFps,
@@ -98,6 +100,10 @@ class SettingsViewModel @Inject constructor(
                 _uiState.update { it.copy(includePrereleases = include) }
             }
         }
+    }
+
+    fun setGamingMode(enabled: Boolean) {
+        viewModelScope.launch { settingsRepository.updateGamingMode(enabled) }
     }
 
     fun setMaxSize(size: Int) {

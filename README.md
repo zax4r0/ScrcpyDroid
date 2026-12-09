@@ -25,7 +25,7 @@
 - 🔊 **Real-Time Audio Forwarding**: Streams raw 16-bit PCM stereo (48 kHz) audio directly through the controller device's speakers while muting the target phone (`audio_dup=false`).
 - 📡 **mDNS Zero-Conf Discovery**: Automatically discovers nearby devices advertising Wireless Debugging (`_adb-tls-connect`, `_adb-tls-pairing`, `_adb`) via Android `NsdManager`, intelligently filtering out the local device.
 - 🔐 **SPAKE2 Wireless Pairing**: Built-in Android 11+ Wireless Debugging pairing using standard 6-digit codes.
-- 🎯 **Full Touch & Gesture Forwarding**: Low-latency single-touch injection with automatic coordinate scaling for differing aspect ratios and resolutions.
+- 🎯 **Full Touch & Gesture Forwarding**: Low-latency multi-touch injection with automatic coordinate scaling for differing aspect ratios and resolutions.
 - 🔙 **Native Back Gesture Integration**: System back swipe gestures on the controller device are seamlessly injected as `KEYCODE_BACK` into the controlled device.
 - 🚫 **Local Status Bar Blocking**: Optional immersive mode protection (`systemGestureExclusionRects`) to prevent the controller's notification shade from dropping down during downward swipe gestures.
 - 🔄 **In-App OTA Updates**: Self-updater checking releases from GitHub and prompting seamless APK installation via `FileProvider`.
@@ -41,7 +41,7 @@
 | **Dependency Injection** | Hilt 2.53.1 |
 | **ADB Wire Protocol** | [`libadb-android`](https://github.com/MuntashirAkon/libadb-android) for transport, [`dadb`](https://github.com/mobile-dev-inc/dadb) for file sync helpers |
 | **Pairing & TLS** | [`libadb-android`](https://github.com/MuntashirAkon/libadb-android) (Android 11+ SPAKE2 & TLS) |
-| **Server Engine** | Official [`scrcpy-server.jar`](https://github.com/Genymobile/scrcpy) v3.1 |
+| **Server Engine** | [scrcpy v3.1](https://github.com/Genymobile/scrcpy) with a [high-refresh capture patch](third_party/scrcpy/) |
 | **Video Decoding** | Android `MediaCodec` (`video/avc`, `video/hevc`) |
 | **Audio Playback** | Android `AudioTrack` (PCM 16-bit 48 kHz stereo) |
 | **Persistence** | Jetpack DataStore Preferences |
@@ -66,7 +66,15 @@
 1. Under **Nearby Devices**, tap **Connect** next to your target device (or enter the IP and port directly).
 2. ScrcpyDroid will automatically push `scrcpy-server.jar`, start the server, establish video, audio, and control streams, and begin mirroring!
 
-### 4. Background sessions and target status
+### 4. Gaming mode
+
+Enable **Settings → Stream quality → Gaming mode**, then reconnect. The profile
+uses H.264, caps the longest side at 1280 px and the bitrate at 4 Mbps, and
+selects a 120 FPS or 90 FPS capture cap when the controller supports it. The
+mirror overlay shows the measured video output rate and configured cap. The
+game, target capture, encoder, network, and controller can each limit delivered FPS.
+
+### 5. Background sessions and target status
 
 - Allow notifications on the controller to see the active mirroring session, endpoint changes, and the Disconnect action. Switching apps releases the video decoder and leaves the transport owned by the foreground service.
 - On the first successful connection, the controller installs and starts the bundled headless target monitor over ADB. The monitor shows Wi-Fi address changes in a notification on the controlled phone. Android manages Wireless Debugging, and the controller uses mDNS to find an updated endpoint and restart scrcpy if needed.

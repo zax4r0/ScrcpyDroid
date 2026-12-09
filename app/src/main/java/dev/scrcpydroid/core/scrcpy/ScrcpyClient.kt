@@ -28,6 +28,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okio.BufferedSource
 import java.io.IOException
+import kotlin.random.Random
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -142,7 +143,9 @@ class ScrcpyClient @Inject constructor(
             // 4. Update state to ServerStarting
             _state.value = ScrcpyState.ServerStarting
 
-            val serverCmd = "CLASSPATH=${ScrcpyOptions.SERVER_PATH} app_process / com.genymobile.scrcpy.Server ${options.toServerArgs()}"
+            val sessionId = Random.nextInt(Int.MAX_VALUE).toString(16).padStart(8, '0')
+            val socket = "localabstract:scrcpy_$sessionId"
+            val serverCmd = "CLASSPATH=${ScrcpyOptions.SERVER_PATH} app_process / com.genymobile.scrcpy.Server ${options.toServerArgs(sessionId)}"
             serverStream = adbConnectionManager.executeShell(serverCmd)
 
             // 6. Connect video stream with retry while server initializes
@@ -151,7 +154,7 @@ class ScrcpyClient @Inject constructor(
             for (attempt in 1..10) {
                 delay(200)
                 try {
-                    vStream = adbConnectionManager.openStream("localabstract:scrcpy")
+                    vStream = adbConnectionManager.openStream(socket)
                     android.util.Log.d(TAG, "Video stream opened on attempt $attempt")
                     break
                 } catch (e: Exception) {
@@ -166,7 +169,7 @@ class ScrcpyClient @Inject constructor(
 
             // 7. Connect audio stream (if audioEnabled)
             if (options.audioEnabled) {
-                val stream = adbConnectionManager.openStream("localabstract:scrcpy")
+                val stream = adbConnectionManager.openStream(socket)
                 audioStream = stream
                 audioPlayer.start(stream.source, clientScope, onUnavailable = {
                     _audioNotice.value = it
@@ -180,8 +183,8 @@ class ScrcpyClient @Inject constructor(
             // 8. Open control stream BEFORE reading handshake
             // scrcpy-server blocks in DesktopConnection.open() until all requested sockets (video, audio, control) are accepted!
             if (options.controlEnabled) {
-                android.util.Log.d(TAG, "Opening control stream...")
-                val cStream = adbConnectionManager.openStream("localabstract:scrcpy")
+                android.util.Log.d(TAG, "Opening control stream")
+                val cStream = adbConnectionManager.openStream(socket)
                 controlStream = cStream
                 controlWriter = ControlMessageWriter(cStream.sink)
                 startControlReader(cStream.source)

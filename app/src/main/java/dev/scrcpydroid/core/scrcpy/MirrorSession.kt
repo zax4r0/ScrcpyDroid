@@ -2,6 +2,8 @@ package dev.scrcpydroid.core.scrcpy
 
 import android.content.Context
 import android.content.Intent
+import android.hardware.display.DisplayManager
+import android.view.Display
 import android.util.Log
 import androidx.core.content.ContextCompat
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -141,7 +143,11 @@ class MirrorSession @Inject constructor(
 
     private suspend fun connect(device: DeviceConnection): DeviceConnection {
         val options = settings.getOptionsForDevice(device.host, device.port, device.id)
-        client.connect(device.host, device.port, options, expectedDeviceId = device.id, expectedSerial = device.adbSerial)
+        val effective = if (options.gamingMode) {
+            val display = context.getSystemService(DisplayManager::class.java).getDisplay(Display.DEFAULT_DISPLAY)
+            options.forDisplay(display?.supportedModes?.map { it.refreshRate }.orEmpty())
+        } else options
+        client.connect(device.host, device.port, effective, expectedDeviceId = device.id, expectedSerial = device.adbSerial)
         val observedId = discovery.discoveredDevices.value.firstOrNull {
             !it.isPairing && it.host == device.host && it.port == device.port
         }?.deviceId.orEmpty()

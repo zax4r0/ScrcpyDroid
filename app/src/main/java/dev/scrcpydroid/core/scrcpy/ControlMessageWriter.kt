@@ -33,8 +33,8 @@ class ControlMessageWriter(
         screenWidth: Int,
         screenHeight: Int,
         pressure: Float,
-        actionButton: Int = 1,
-        buttons: Int = 1
+        actionButton: Int = 0,
+        buttons: Int = 0
     ) = synchronized(sink) {
         sink.writeByte(TYPE_INJECT_TOUCH_EVENT)
         sink.writeByte(action)

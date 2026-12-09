@@ -3,6 +3,7 @@ package dev.scrcpydroid.ui.mirror
 import android.os.SystemClock
 import android.util.Log
 import android.view.Surface
+import android.view.MotionEvent
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
@@ -47,6 +48,8 @@ data class MirrorUiState(
     val showControls: Boolean = true,
     val errorMessage: String? = null,
     val fps: Int = 60,
+    val gamingMode: Boolean = false,
+    val renderedFps: Int? = null,
     val isDisplayPowerOn: Boolean = true,
     val videoWidth: Int = 1080,
     val videoHeight: Int = 1920
@@ -129,6 +132,12 @@ class MirrorViewModel @Inject constructor(
             }
         }
 
+        viewModelScope.launch {
+            videoDecoder.renderedFps.collect { fps ->
+                _uiState.update { it.copy(renderedFps = fps) }
+            }
+        }
+
         // Collect ScrcpyClient state
         viewModelScope.launch {
             scrcpyClient.state.collect { state ->
@@ -139,7 +148,8 @@ class MirrorViewModel @Inject constructor(
                                 deviceInfo = state.deviceInfo,
                                 isConnected = true,
                                 errorMessage = null,
-                                fps = scrcpyClient.getLastOptions()?.maxFps ?: it.fps
+                                fps = scrcpyClient.getLastOptions()?.maxFps ?: it.fps,
+                                gamingMode = scrcpyClient.getLastOptions()?.gamingMode == true
                             )
                         }
                         lastAttachedSurface?.takeIf { it.isValid }?.let {
@@ -230,7 +240,12 @@ class MirrorViewModel @Inject constructor(
         val height = info?.height ?: 1920
         val packetFlow = scrcpyClient.getVideoPacketFlow()
         val initialConfig = scrcpyClient.getLastConfigPacket()?.data
-        videoDecoder.start(surface, codecMime, width, height, packetFlow, initialConfig, requestKeyFrame = ::resetVideo) {
+        val options = scrcpyClient.getLastOptions()
+        videoDecoder.start(
+            surface, codecMime, width, height, packetFlow, initialConfig,
+            preferredFps = options?.takeIf { it.gamingMode }?.maxFps ?: 0,
+            requestKeyFrame = ::resetVideo
+        ) {
             _uiState.update { state -> state.copy(errorMessage = "Video decoder failed. Tap to restart video.") }
         }
 
@@ -268,37 +283,42 @@ class MirrorViewModel @Inject constructor(
         }
     }
 
-    fun onTouchEvent(action: Int, x: Float, y: Float, pressure: Float = 1.0f) {
+    fun onTouchEvent(action: Int, pointerId: Long, x: Float, y: Float, pressure: Float) {
         val width = _uiState.value.videoWidth
         val height = _uiState.value.videoHeight
 
         val scrcpyAction = when (action) {
-            0 -> ControlMessageWriter.ACTION_DOWN
-            1 -> ControlMessageWriter.ACTION_UP
-            2 -> ControlMessageWriter.ACTION_MOVE
-            3 -> ControlMessageWriter.ACTION_UP
-            else -> action
+            MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> ControlMessageWriter.ACTION_DOWN
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP, MotionEvent.ACTION_CANCEL -> ControlMessageWriter.ACTION_UP
+            MotionEvent.ACTION_MOVE -> ControlMessageWriter.ACTION_MOVE
+            else -> return
         }
 
         val writer = scrcpyClient.getControlWriter() ?: return
         val touch = TouchEventData(
             action = scrcpyAction,
-            pointerId = 0L,
+            pointerId = pointerId,
             x = x.toInt().coerceIn(0, width),
             y = y.toInt().coerceIn(0, height),
             screenWidth = width,
             screenHeight = height,
-            pressure = pressure,
+            pressure = if (scrcpyAction == ControlMessageWriter.ACTION_UP) 0f else pressure.coerceIn(0f, 1f),
             writer = writer
         )
         synchronized(touchEvents) {
-            val previous = touchEvents.lastOrNull()
-            if (touch.action == ControlMessageWriter.ACTION_MOVE &&
-                previous?.action == ControlMessageWriter.ACTION_MOVE && previous.writer === writer
-            ) {
-                touchEvents.removeLast()
+            var replaced = false
+            if (touch.action == ControlMessageWriter.ACTION_MOVE) {
+                for (index in touchEvents.lastIndex downTo 0) {
+                    val previous = touchEvents[index]
+                    if (previous.action != ControlMessageWriter.ACTION_MOVE || previous.writer !== writer) break
+                    if (previous.pointerId == touch.pointerId) {
+                        touchEvents[index] = touch
+                        replaced = true
+                        break
+                    }
+                }
             }
-            touchEvents.addLast(touch)
+            if (!replaced) touchEvents.addLast(touch)
         }
         touchAvailable.trySend(Unit)
     }

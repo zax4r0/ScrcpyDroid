@@ -40,6 +40,8 @@ class VideoDecoder @Inject constructor() {
 
     private val _videoSize = MutableStateFlow<Pair<Int, Int>?>(null)
     val videoSize: StateFlow<Pair<Int, Int>?> = _videoSize.asStateFlow()
+    private val _renderedFps = MutableStateFlow<Int?>(null)
+    val renderedFps = _renderedFps.asStateFlow()
 
     // Session counter: bumped on every start(). Loops from an older session compare against it
     // so they can never shut down a newer decoder session after a quick stop() -> start().
@@ -85,6 +87,7 @@ class VideoDecoder @Inject constructor() {
         height: Int,
         packetFlow: Flow<VideoPacket>,
         initialConfig: ByteArray? = null,
+        preferredFps: Int = 0,
         requestKeyFrame: () -> Unit = {},
         onFailure: (Exception) -> Unit = {}
     ) {
@@ -116,7 +119,7 @@ class VideoDecoder @Inject constructor() {
             try {
                 previous?.join()
                 coroutineScope {
-                    runDecoder(gen, surface, codecMime, width, height, packetFlow, initialConfig, requestKeyFrame)
+                    runDecoder(gen, surface, codecMime, width, height, packetFlow, initialConfig, preferredFps, requestKeyFrame)
                 }
             } catch (e: CancellationException) {
                 // Expected when decoding is stopped
@@ -135,6 +138,7 @@ class VideoDecoder @Inject constructor() {
         height: Int,
         packetFlow: Flow<VideoPacket>,
         initialConfig: ByteArray?,
+        preferredFps: Int,
         requestKeyFrame: () -> Unit
     ) {
         var outputJob: Job? = null
@@ -147,7 +151,7 @@ class VideoDecoder @Inject constructor() {
             val cachedConfig = synchronized(this@VideoDecoder) { lastConfigData } ?: initialConfig
             if (cachedConfig != null) {
                 val activeSurface = synchronized(this@VideoDecoder) { currentSurface } ?: surface
-                val newCodec = createAndConfigureCodec(codecMime, width, height, activeSurface, cachedConfig)
+                val newCodec = createAndConfigureCodec(codecMime, width, height, activeSurface, cachedConfig, preferredFps)
                 if (newCodec != null) {
                     mediaCodec = newCodec
                     synchronized(this@VideoDecoder) {
@@ -184,7 +188,7 @@ class VideoDecoder @Inject constructor() {
                 if (!isConfigured) {
                     val configData = if (packet.isConfig) packet.data else (synchronized(this@VideoDecoder) { lastConfigData } ?: initialConfig)
                     val activeSurface = synchronized(this@VideoDecoder) { currentSurface } ?: surface
-                    val newCodec = createAndConfigureCodec(codecMime, width, height, activeSurface, configData)
+                    val newCodec = createAndConfigureCodec(codecMime, width, height, activeSurface, configData, preferredFps)
                     if (newCodec != null) {
                         mediaCodec = newCodec
                         synchronized(this@VideoDecoder) {
@@ -248,6 +252,8 @@ class VideoDecoder @Inject constructor() {
     }
 
     private fun drainOutput(gen: Int, mediaCodec: MediaCodec, bufferInfo: MediaCodec.BufferInfo) {
+        var sampleStart = System.nanoTime()
+        var frames = 0
         while (isSessionActive(gen)) {
             var latest = -1
             try {
@@ -269,7 +275,15 @@ class VideoDecoder @Inject constructor() {
                 }
                 if (latest >= 0) {
                     val surface = synchronized(this) { currentSurface }
-                    mediaCodec.releaseOutputBuffer(latest, isSessionActive(gen) && surface?.isValid == true)
+                    val render = isSessionActive(gen) && surface?.isValid == true
+                    mediaCodec.releaseOutputBuffer(latest, render)
+                    if (render) frames++
+                }
+                val now = System.nanoTime()
+                if (isSessionActive(gen) && now - sampleStart >= 1_000_000_000L) {
+                    _renderedFps.value = ((frames * 1_000_000_000L) / (now - sampleStart)).toInt()
+                    frames = 0
+                    sampleStart = now
                 }
             } catch (error: Exception) {
                 if (isSessionActive(gen)) throw error
@@ -302,13 +316,15 @@ class VideoDecoder @Inject constructor() {
         width: Int,
         height: Int,
         surface: Surface,
-        configData: ByteArray?
+        configData: ByteArray?,
+        preferredFps: Int
     ): MediaCodec? {
         val format = MediaFormat.createVideoFormat(codecMime, width, height)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             format.setInteger(MediaFormat.KEY_LOW_LATENCY, 1)
         }
         format.setInteger(MediaFormat.KEY_PRIORITY, 0)
+        if (preferredFps > 0) format.setFloat(MediaFormat.KEY_OPERATING_RATE, preferredFps.toFloat())
         if (configData != null) {
             setupCodecSpecificData(format, codecMime, configData)
         }
@@ -323,6 +339,7 @@ class VideoDecoder @Inject constructor() {
                 return c
             } catch (e: Exception) {
                 Log.w(TAG, "Configure attempt $attempt failed: ${e.message}")
+                if (preferredFps > 0) format.setFloat(MediaFormat.KEY_OPERATING_RATE, -1f)
                 try { c?.stop() } catch (_: Exception) {}
                 try { c?.release() } catch (_: Exception) {}
                 if (attempt < 3) {
@@ -375,6 +392,7 @@ class VideoDecoder @Inject constructor() {
     @Synchronized
     fun stop() {
         generation++
+        _renderedFps.value = null
         isRunning.set(false)
         currentSurface = null
         decodeJob?.cancel()
