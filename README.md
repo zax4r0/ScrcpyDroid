@@ -74,13 +74,12 @@ then choose **Connect over USB** on the controller's Connect screen. Approve
 USB access on the controller and the USB debugging prompt on the target.
 Mirroring and input work over the cable without a Wi-Fi connection.
 
-### 4. Gaming mode
+### 4. Stream settings
 
-Enable **Settings → Stream quality → Gaming mode**, then reconnect. The profile
-uses H.264, caps the longest side at 1280 px and the bitrate at 4 Mbps, and
-selects a 120 FPS or 90 FPS capture cap when the controller supports it. The
-mirror overlay shows the measured video output rate and configured cap. The
-game, target capture, encoder, network, and controller can each limit delivered FPS.
+USB and Wi-Fi use the same resolution, FPS cap, bitrate, codec, audio, and
+device-control settings. A saved device profile applies to both transports when
+the authenticated target matches it. Reconnect after changing stream settings.
+The mirror overlay shows measured video output and the configured FPS cap.
 
 ### 5. Background sessions and target status
 

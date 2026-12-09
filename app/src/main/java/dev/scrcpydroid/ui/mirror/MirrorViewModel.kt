@@ -19,13 +19,11 @@ import dev.scrcpydroid.core.scrcpy.DeviceInfo
 import dev.scrcpydroid.core.scrcpy.MirrorSession
 import dev.scrcpydroid.core.scrcpy.ScrcpyClient
 import dev.scrcpydroid.core.scrcpy.ScrcpyState
-import dev.scrcpydroid.data.SettingsRepository
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import java.io.IOException
@@ -48,7 +46,6 @@ data class MirrorUiState(
     val showControls: Boolean = true,
     val errorMessage: String? = null,
     val fps: Int = 60,
-    val gamingMode: Boolean = false,
     val renderedFps: Int? = null,
     val isDisplayPowerOn: Boolean = true,
     val videoWidth: Int = 1080,
@@ -60,7 +57,6 @@ class MirrorViewModel @Inject constructor(
     private val scrcpyClient: ScrcpyClient,
     private val mirrorSession: MirrorSession,
     private val videoDecoder: VideoDecoder,
-    private val settingsRepository: SettingsRepository,
     private val clipboardSyncManager: ClipboardSyncManager,
     private val hostMediaRelayManager: HostMediaRelayManager,
     private val targetCamSwapManager: TargetCamSwapManager,
@@ -150,7 +146,7 @@ class MirrorViewModel @Inject constructor(
                                 isConnected = true,
                                 errorMessage = null,
                                 fps = scrcpyClient.getLastOptions()?.maxFps ?: it.fps,
-                                gamingMode = scrcpyClient.getLastOptions()?.gamingMode == true
+                                isDisplayPowerOn = scrcpyClient.getLastOptions()?.turnScreenOffOnConnect != true
                             )
                         }
                         lastAttachedSurface?.takeIf { it.isValid }?.let {
@@ -245,7 +241,7 @@ class MirrorViewModel @Inject constructor(
         val options = scrcpyClient.getLastOptions()
         videoDecoder.start(
             surface, codecMime, width, height, packetFlow, initialConfig,
-            preferredFps = options?.takeIf { it.gamingMode }?.maxFps ?: 0,
+            preferredFps = options?.maxFps ?: 0,
             requestKeyFrame = ::resetVideo
         ) {
             _uiState.update { state -> state.copy(errorMessage = "Video decoder failed. Tap to restart video.") }
@@ -434,9 +430,7 @@ class MirrorViewModel @Inject constructor(
     fun unlockDevice() {
         viewModelScope.launch(Dispatchers.IO) {
             try {
-                val h = host
-                val options = if (h != null) settingsRepository.getOptionsForDevice(h, port, scrcpyClient.getDeviceId()) else settingsRepository.getOptions().first()
-                scrcpyClient.unlockDevice(options.devicePassword)
+                scrcpyClient.unlockDevice()
             } catch (e: Exception) {
                 Log.w(TAG, "Failed manual unlockDevice", e)
                 handleConnectionFailure(e)

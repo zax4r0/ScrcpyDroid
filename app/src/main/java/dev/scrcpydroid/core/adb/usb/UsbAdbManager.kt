@@ -61,11 +61,6 @@ class UsbAdbManager @Inject constructor(
 
     fun isAttached(name: String): Boolean = manager?.deviceList?.containsKey(name) == true
 
-    fun serial(name: String): String? {
-        val device = manager?.deviceList?.get(name) ?: return null
-        return runCatching { device.serialNumber }.getOrNull()
-    }
-
     suspend fun requestPermission(name: String) {
         val usb = manager ?: throw IOException("This phone does not support USB host mode")
         val device = usb.deviceList[name] ?: throw IOException("USB cable disconnected")

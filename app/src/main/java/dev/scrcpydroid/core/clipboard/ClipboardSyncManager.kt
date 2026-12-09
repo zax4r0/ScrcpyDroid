@@ -6,11 +6,11 @@ import android.content.Context
 import android.util.Log
 import dagger.hilt.android.qualifiers.ApplicationContext
 import dev.scrcpydroid.core.scrcpy.ScrcpyClient
-import dev.scrcpydroid.data.SettingsRepository
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.channels.Channel
+import dev.scrcpydroid.core.scrcpy.ControlMessageWriter
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import javax.inject.Inject
@@ -19,8 +19,7 @@ import javax.inject.Singleton
 @Singleton
 class ClipboardSyncManager @Inject constructor(
     @ApplicationContext private val context: Context,
-    private val scrcpyClient: ScrcpyClient,
-    private val settingsRepository: SettingsRepository
+    private val scrcpyClient: ScrcpyClient
 ) {
     companion object {
         private const val TAG = "ClipboardSyncManager"
@@ -30,7 +29,10 @@ class ClipboardSyncManager @Inject constructor(
         context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
     }
 
+    private data class PendingClip(val writer: ControlMessageWriter, val text: String)
+
     private var syncJob: Job? = null
+    private var sendQueue: Channel<PendingClip>? = null
     @Volatile
     private var lastSyncedText: String? = null
 
@@ -48,14 +50,25 @@ class ClipboardSyncManager @Inject constructor(
             Log.w(TAG, "Failed adding clip changed listener: ${e.message}")
         }
 
+        lastSyncedText = null
+        val queue = Channel<PendingClip>(Channel.CONFLATED)
+        sendQueue = queue
         syncJob = scope.launch(Dispatchers.IO) {
-            // Check initial local clipboard to sync on connect
-            syncCurrentLocalToRemote()
+            launch {
+                for (clip in queue) {
+                    if (scrcpyClient.getLastOptions()?.clipboardSync != true ||
+                        clip.writer !== scrcpyClient.getControlWriter()
+                    ) continue
+                    try {
+                        clip.writer.setClipboard(clip.text, paste = false)
+                    } catch (error: java.io.IOException) {
+                        Log.w(TAG, "Could not send clipboard to target", error)
+                    }
+                }
+            }
 
-            // Listen for incoming remote clipboard changes
             scrcpyClient.remoteClipboardFlow.collect { remoteText ->
-                val options = settingsRepository.getOptions().first()
-                if (!options.clipboardSync) return@collect
+                if (scrcpyClient.getLastOptions()?.clipboardSync != true) return@collect
                 if (remoteText == lastSyncedText || remoteText.isBlank()) return@collect
 
                 lastSyncedText = remoteText
@@ -63,13 +76,13 @@ class ClipboardSyncManager @Inject constructor(
                     try {
                         val clip = ClipData.newPlainText("ScrcpyDroid", remoteText)
                         cm.setPrimaryClip(clip)
-                        Log.d(TAG, "Synced remote -> local clipboard: ${remoteText.take(40)}")
                     } catch (e: Exception) {
                         Log.w(TAG, "Failed setting local clip: ${e.message}")
                     }
                 }
             }
         }
+        syncCurrentLocalToRemote()
     }
 
     fun onResumeOrFocus() {
@@ -77,15 +90,16 @@ class ClipboardSyncManager @Inject constructor(
     }
 
     fun syncCurrentLocalToRemote() {
+        if (scrcpyClient.getLastOptions()?.clipboardSync != true) return
+        val writer = scrcpyClient.getControlWriter() ?: return
+        val queue = sendQueue ?: return
         val cm = clipboardManager ?: return
         try {
             val clip = cm.primaryClip
             if (clip != null && clip.itemCount > 0) {
                 val text = clip.getItemAt(0).coerceToText(context)?.toString() ?: ""
                 if (text.isNotBlank() && text != lastSyncedText) {
-                    lastSyncedText = text
-                    scrcpyClient.getControlWriter()?.setClipboard(text, paste = false)
-                    Log.d(TAG, "Synced local -> remote clipboard: ${text.take(40)}")
+                    if (queue.trySend(PendingClip(writer, text)).isSuccess) lastSyncedText = text
                 }
             }
         } catch (e: Exception) {
@@ -97,6 +111,8 @@ class ClipboardSyncManager @Inject constructor(
         try {
             clipboardManager?.removePrimaryClipChangedListener(clipChangedListener)
         } catch (_: Exception) {}
+        sendQueue?.cancel()
+        sendQueue = null
         syncJob?.cancel()
         syncJob = null
     }

@@ -313,7 +313,7 @@ fun MirrorScreen(
                         }
                         2 -> { // ACTION_MOVE
                             val start = dragStartY
-                            if (!uiState.gamingMode && start != null &&
+                            if (start != null &&
                                 start < (containerHeightPx * 0.15f) && !notificationTriggered
                             ) {
                                 if (localY - start > 50f) {
@@ -343,7 +343,7 @@ fun MirrorScreen(
                 ) {
                     VideoSurface(
                         modifier = Modifier.size(videoWidthDp, videoHeightDp),
-                        preferredFps = if (uiState.gamingMode) uiState.fps else 0,
+                        preferredFps = uiState.fps,
                         onSurfaceAvailable = { surface ->
                             viewModel.startDecoding(surface)
                         },

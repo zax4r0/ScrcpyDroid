@@ -15,13 +15,17 @@ internal interface AdbUsbBulk {
     fun write(buffer: ByteArray, offset: Int, length: Int): Int
 }
 
-private fun payloadSize(header: Buffer): Int {
-    val command = header.getIntLeAt(0)
-    val size = header.getIntLeAt(12)
-    if (header.getIntLeAt(20) != command.inv() || size !in 0..MAX_PAYLOAD) {
+private fun payloadSize(command: Int, size: Int, magic: Int): Int {
+    if (magic != command.inv() || size !in 0..MAX_PAYLOAD) {
         throw IOException("Invalid USB ADB packet header")
     }
     return size
+}
+
+private fun ByteArray.getIntLeAt(index: Int): Int {
+    var result = 0
+    repeat(4) { byte -> result = result or ((this[index + byte].toInt() and 0xff) shl (byte * 8)) }
+    return result
 }
 
 private fun Buffer.getIntLeAt(index: Int): Int {
@@ -57,7 +61,7 @@ internal class AdbUsbInput(private val bulk: AdbUsbBulk) : InputStream() {
                     ended = true
                     return -1
                 }
-                remaining = payloadSize(Buffer().write(header))
+                remaining = payloadSize(header.getIntLeAt(0), header.getIntLeAt(12), header.getIntLeAt(20))
             } else {
                 current = chunk
                 end = minOf(remaining, chunk.size)
@@ -96,7 +100,7 @@ internal class AdbUsbOutput(private val bulk: AdbUsbBulk) : OutputStream() {
     override fun write(buffer: ByteArray, offset: Int, length: Int) {
         pending.write(buffer, offset, length)
         while (pending.size >= HEADER_SIZE) {
-            val payload = payloadSize(pending)
+            val payload = payloadSize(pending.getIntLeAt(0), pending.getIntLeAt(12), pending.getIntLeAt(20))
             if (pending.size < HEADER_SIZE + payload) return
             send(pending.readByteArray(HEADER_SIZE.toLong()))
             if (payload != 0) send(pending.readByteArray(payload.toLong()))

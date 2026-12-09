@@ -4,6 +4,7 @@ import android.content.Context
 import dadb.AdbStream
 import dev.scrcpydroid.core.adb.DeviceAdb
 import dagger.hilt.android.qualifiers.ApplicationContext
+import dev.scrcpydroid.data.SettingsRepository
 import dev.scrcpydroid.core.adb.AdbConnectionManager
 import dev.scrcpydroid.core.adb.AdbKeyManager
 import kotlinx.coroutines.CancellationException
@@ -48,6 +49,7 @@ class ScrcpyClient @Inject constructor(
     private val adbConnectionManager: AdbConnectionManager,
     private val adbKeyManager: AdbKeyManager,
     private val audioPlayer: AudioPlayer,
+    private val settings: SettingsRepository,
     @ApplicationContext private val context: Context
 ) {
     companion object {
@@ -91,7 +93,6 @@ class ScrcpyClient @Inject constructor(
     suspend fun connect(
         host: String,
         port: Int,
-        options: ScrcpyOptions = ScrcpyOptions(),
         expectedDeviceId: String = "",
         expectedSerial: String = "",
         usbDeviceName: String? = null
@@ -99,7 +100,7 @@ class ScrcpyClient @Inject constructor(
         var startupWatchdog: Job? = null
         try {
             disconnectInternal()
-            lastOptions = options
+            lastOptions = null
             _audioNotice.value = null
             _state.value = ScrcpyState.Connecting
 
@@ -113,6 +114,10 @@ class ScrcpyClient @Inject constructor(
             verifyDeviceIdentity(
                 expectedDeviceId, expectedSerial, adbConnectionManager.deviceId, adbConnectionManager.serial
             )
+            val options = settings.getOptionsForDevice(host, port, adbConnectionManager.deviceId, adbConnectionManager.serial)
+            lastOptions = options
+            val sessionId = Random.nextInt(Int.MAX_VALUE).toString(16).padStart(8, '0')
+            val serverPath = ScrcpyOptions.serverPath(sessionId)
 
             // Disable auto-rotate on controlled device so it follows controller device exclusively
             try {
@@ -138,15 +143,14 @@ class ScrcpyClient @Inject constructor(
 
             // 3. Push scrcpy-server.jar from assets
             context.assets.open("scrcpy-server.jar").use { inputStream ->
-                adbConnectionManager.pushFile(inputStream, ScrcpyOptions.SERVER_PATH)
+                adbConnectionManager.pushFile(inputStream, serverPath)
             }
 
             // 4. Update state to ServerStarting
             _state.value = ScrcpyState.ServerStarting
 
-            val sessionId = Random.nextInt(Int.MAX_VALUE).toString(16).padStart(8, '0')
             val socket = "localabstract:scrcpy_$sessionId"
-            val serverCmd = "CLASSPATH=${ScrcpyOptions.SERVER_PATH} app_process / com.genymobile.scrcpy.Server ${options.toServerArgs(sessionId)}"
+            val serverCmd = "CLASSPATH=$serverPath app_process / com.genymobile.scrcpy.Server ${options.toServerArgs(sessionId)}"
             serverStream = adbConnectionManager.executeShell(serverCmd)
 
             // 6. Connect video stream with retry while server initializes
@@ -187,7 +191,8 @@ class ScrcpyClient @Inject constructor(
                 android.util.Log.d(TAG, "Opening control stream")
                 val cStream = adbConnectionManager.openStream(socket)
                 controlStream = cStream
-                controlWriter = ControlMessageWriter(cStream.sink)
+                val writer = ControlMessageWriter(cStream.sink)
+                controlWriter = writer
                 startControlReader(cStream.source)
                 android.util.Log.d(TAG, "Control stream opened and control reader started")
 
@@ -195,8 +200,7 @@ class ScrcpyClient @Inject constructor(
                     clientScope.launch {
                         delay(400)
                         try {
-                            controlWriter?.setDisplayPower(false)
-                            android.util.Log.d(TAG, "turnScreenOffOnConnect: turned display power off")
+                            if (controlWriter === writer) writer.setDisplayPower(false)
                         } catch (e: Exception) {
                             android.util.Log.w(TAG, "turnScreenOffOnConnect failed: ${e.message}")
                         }

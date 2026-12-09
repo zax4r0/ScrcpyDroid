@@ -2,8 +2,6 @@ package dev.scrcpydroid.core.scrcpy
 
 import android.content.Context
 import android.content.Intent
-import android.hardware.display.DisplayManager
-import android.view.Display
 import android.util.Log
 import androidx.core.content.ContextCompat
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -12,7 +10,6 @@ import dev.scrcpydroid.core.discovery.DeviceDiscoveryManager
 import dev.scrcpydroid.core.relay.HostMediaRelayManager
 import dev.scrcpydroid.core.target.TargetMonitorInstaller
 import dev.scrcpydroid.data.ConnectionRepository
-import dev.scrcpydroid.data.SettingsRepository
 import dev.scrcpydroid.data.model.DeviceConnection
 import io.github.muntashirakon.adb.AdbPairingRequiredException
 import kotlinx.coroutines.CancellationException
@@ -23,7 +20,6 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -36,7 +32,6 @@ class MirrorSession @Inject constructor(
     private val client: ScrcpyClient,
     private val discovery: DeviceDiscoveryManager,
     private val connections: ConnectionRepository,
-    private val settings: SettingsRepository,
     private val relay: HostMediaRelayManager,
     private val targetMonitor: TargetMonitorInstaller,
     private val usb: UsbAdbManager
@@ -119,11 +114,7 @@ class MirrorSession @Inject constructor(
                     val saved = connections.getConnection(host, port)
                     connectSavedTarget(saved ?: DeviceConnection(host = host, port = port))
                 } else {
-                    val serial = usb.serial(cable)
-                    val known = serial?.takeIf { it.isNotBlank() }?.let { id ->
-                        connections.getRecentConnections().first().firstOrNull { it.adbSerial == id || it.id == id }
-                    }
-                    connect(known?.copy(host = "", port = 0) ?: DeviceConnection(host = "", port = 0), cable)
+                    connect(DeviceConnection(host = "", port = 0), cable)
                 }
             } catch (error: CancellationException) {
                 throw error
@@ -170,13 +161,8 @@ class MirrorSession @Inject constructor(
     }
 
     private suspend fun connect(device: DeviceConnection, cable: String? = null): DeviceConnection {
-        val options = settings.getOptionsForDevice(device.host, device.port, device.id)
-        val effective = if (options.gamingMode) {
-            val display = context.getSystemService(DisplayManager::class.java).getDisplay(Display.DEFAULT_DISPLAY)
-            options.forDisplay(display?.supportedModes?.map { it.refreshRate }.orEmpty())
-        } else options
         client.connect(
-            device.host, device.port, effective, expectedDeviceId = device.id,
+            device.host, device.port, expectedDeviceId = device.id,
             expectedSerial = device.adbSerial, usbDeviceName = cable
         )
         val observedId = discovery.discoveredDevices.value.firstOrNull {

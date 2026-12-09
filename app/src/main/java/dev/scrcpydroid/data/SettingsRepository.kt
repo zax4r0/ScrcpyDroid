@@ -12,6 +12,8 @@ import androidx.datastore.preferences.preferencesDataStore
 import dagger.hilt.android.qualifiers.ApplicationContext
 import dev.scrcpydroid.core.scrcpy.ScrcpyOptions
 import dev.scrcpydroid.core.scrcpy.VideoCodec
+import dev.scrcpydroid.data.model.DeviceConnection
+import dev.scrcpydroid.data.model.DeviceSettings
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.first
@@ -28,7 +30,6 @@ class SettingsRepository @Inject constructor(
     private val connectionRepository: ConnectionRepository
 ) {
     object Keys {
-        val GAMING_MODE = booleanPreferencesKey("gaming_mode")
         val MAX_SIZE = intPreferencesKey("max_size")
         val VIDEO_BIT_RATE = intPreferencesKey("video_bit_rate")
         val MAX_FPS = intPreferencesKey("max_fps")
@@ -82,7 +83,6 @@ class SettingsRepository @Inject constructor(
             }
 
             ScrcpyOptions(
-                gamingMode = preferences[Keys.GAMING_MODE] ?: false,
                 maxSize = maxSize,
                 videoBitRate = videoBitRate,
                 maxFps = maxFps,
@@ -112,7 +112,6 @@ class SettingsRepository @Inject constructor(
         }
     }
 
-    suspend fun updateGamingMode(enabled: Boolean) = updateOption(Keys.GAMING_MODE, enabled)
     suspend fun updateMaxSize(size: Int) = updateOption(Keys.MAX_SIZE, size)
     suspend fun updateVideoBitRate(bitRate: Int) = updateOption(Keys.VIDEO_BIT_RATE, bitRate)
     suspend fun updateMaxFps(fps: Int) = updateOption(Keys.MAX_FPS, fps)
@@ -141,29 +140,11 @@ class SettingsRepository @Inject constructor(
 
     suspend fun updateDarkThemeMode(mode: String) = updateOption(Keys.DARK_THEME_MODE, mode)
 
-    suspend fun getOptionsForDevice(host: String, port: Int, deviceId: String = ""): ScrcpyOptions {
+    suspend fun getOptionsForDevice(host: String, port: Int, deviceId: String, serial: String): ScrcpyOptions {
         val global = getOptions().first()
-        val connection = connectionRepository.getConnection(host, port, deviceId)
-        val dev = connection?.customSettings ?: return global
-        if (dev.useGlobalSettings) return global
-
-        val videoCodec = when (dev.videoCodec?.lowercase()) {
-            "h265" -> VideoCodec.H265
-            "h264" -> VideoCodec.H264
-            else -> global.videoCodec
-        }
-
-        return global.copy(
-            maxSize = dev.maxSize ?: global.maxSize,
-            videoBitRate = dev.videoBitRate ?: global.videoBitRate,
-            maxFps = dev.maxFps ?: global.maxFps,
-            videoCodec = videoCodec,
-            audioEnabled = dev.audioEnabled ?: global.audioEnabled,
-            autoUnlockOnConnect = dev.autoUnlock ?: global.autoUnlockOnConnect,
-            devicePassword = dev.devicePassword ?: global.devicePassword,
-            turnScreenOffOnConnect = dev.turnScreenOffOnConnect ?: global.turnScreenOffOnConnect,
-            stayAwake = dev.stayAwake ?: global.stayAwake
-        )
+        val connections = connectionRepository.getRecentConnections().first()
+        val profile = findStreamProfile(connections, host, port, deviceId, serial)
+        return applyDeviceSettings(global, profile?.customSettings)
     }
 
     fun getOtaRepo(): Flow<String> = context.settingsDataStore.data.map { preferences ->
@@ -177,4 +158,42 @@ class SettingsRepository @Inject constructor(
     }
 
     suspend fun updateOtaIncludePrerelease(include: Boolean) = updateOption(Keys.OTA_INCLUDE_PRERELEASE, include)
+}
+
+internal fun findStreamProfile(
+    saved: List<DeviceConnection>,
+    host: String,
+    port: Int,
+    deviceId: String,
+    serial: String
+): DeviceConnection? {
+    return saved.firstOrNull { deviceId.isNotBlank() && it.id == deviceId }
+        ?: saved.firstOrNull { serial.isNotBlank() && (it.adbSerial == serial || it.id == serial) }
+        ?: saved.firstOrNull {
+            host.isNotBlank() && it.host == host && it.port == port && it.id.isBlank() && it.adbSerial.isBlank()
+        }
+}
+
+internal fun applyDeviceSettings(
+    global: ScrcpyOptions,
+    dev: DeviceSettings?
+): ScrcpyOptions {
+    if (dev == null || dev.useGlobalSettings) return global
+    val videoCodec = when (dev.videoCodec?.lowercase()) {
+        "h265" -> VideoCodec.H265
+        "h264" -> VideoCodec.H264
+        else -> global.videoCodec
+    }
+
+    return global.copy(
+        maxSize = dev.maxSize ?: global.maxSize,
+        videoBitRate = dev.videoBitRate ?: global.videoBitRate,
+        maxFps = dev.maxFps ?: global.maxFps,
+        videoCodec = videoCodec,
+        audioEnabled = dev.audioEnabled ?: global.audioEnabled,
+        autoUnlockOnConnect = dev.autoUnlock ?: global.autoUnlockOnConnect,
+        devicePassword = dev.devicePassword ?: global.devicePassword,
+        turnScreenOffOnConnect = dev.turnScreenOffOnConnect ?: global.turnScreenOffOnConnect,
+        stayAwake = dev.stayAwake ?: global.stayAwake
+    )
 }
