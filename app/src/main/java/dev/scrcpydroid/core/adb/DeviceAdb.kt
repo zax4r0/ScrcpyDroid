@@ -5,6 +5,8 @@ import dadb.AdbStream
 import dadb.AdbSyncStream
 import io.github.muntashirakon.adb.AbsAdbConnectionManager
 import okio.Source
+import okio.BufferedSource
+import java.io.IOException
 import okio.buffer
 import okio.sink
 import okio.source
@@ -12,7 +14,7 @@ import java.io.File
 
 class DeviceAdb internal constructor(private val manager: AbsAdbConnectionManager) : AutoCloseable {
     fun open(destination: String): AdbStream {
-        val connection = manager.adbConnection ?: throw java.io.IOException("ADB is disconnected")
+        val connection = manager.adbConnection ?: throw IOException("ADB is disconnected")
         val stream = connection.open(destination)
         return object : AdbStream {
             override val source = stream.openInputStream().source().buffer()
@@ -24,12 +26,9 @@ class DeviceAdb internal constructor(private val manager: AbsAdbConnectionManage
     fun shell(command: String): AdbShellResponse {
         val marker = "__scrcpydroid_exit__"
         val quoted = command.replace("'", "'\\''")
-        val output = open("shell:sh -c '$quoted'; printf '\\n$marker%d\\n' \$?").use {
-            it.source.readUtf8()
+        return open("shell:sh -c '$quoted'; printf '\\n$marker%d\\n' \$?").use {
+            readShellResponse(it.source, marker)
         }
-        val exit = output.lastIndexOf("\n$marker")
-        return if (exit < 0) AdbShellResponse(output, "", -1)
-        else AdbShellResponse(output.substring(0, exit), "", output.substring(exit + marker.length + 1).trim().toIntOrNull() ?: -1)
     }
 
     fun push(file: File, path: String) {
@@ -42,8 +41,21 @@ class DeviceAdb internal constructor(private val manager: AbsAdbConnectionManage
         }
     }
 
-    override fun close() {
-        manager.adbConnection?.close()
-        manager.close()
+    override fun close() = manager.close()
+}
+
+
+internal fun readShellResponse(source: BufferedSource, marker: String): AdbShellResponse {
+    val lines = mutableListOf<String>()
+    while (true) {
+        val line = source.readUtf8Line() ?: throw IOException("ADB shell closed before returning an exit status")
+        if (line.startsWith(marker)) {
+            val exit = line.removePrefix(marker).toIntOrNull()
+            if (exit != null) {
+                // printf inserts a separator newline before the marker.
+                return AdbShellResponse(lines.joinToString("\n"), "", exit)
+            }
+        }
+        lines.add(line)
     }
 }

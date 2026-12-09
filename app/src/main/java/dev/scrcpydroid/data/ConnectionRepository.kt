@@ -85,6 +85,7 @@ class ConnectionRepository @Inject constructor(
                     customName = existing.customName.ifBlank { connection.customName },
                     customSettings = existing.customSettings ?: connection.customSettings,
                     discoveryId = connection.discoveryId.ifBlank { existing.discoveryId },
+                    adbSerial = connection.adbSerial.ifBlank { existing.adbSerial },
                     deviceName = if (connection.deviceName.isNotBlank() && connection.deviceName != "${connection.host}:${connection.port}") {
                         connection.deviceName
                     } else existing.deviceName.ifBlank { connection.deviceName },

@@ -2,10 +2,12 @@ package dev.scrcpydroid.core.scrcpy
 
 import android.content.Context
 import android.content.Intent
+import android.util.Log
 import androidx.core.content.ContextCompat
 import dagger.hilt.android.qualifiers.ApplicationContext
 import dev.scrcpydroid.core.discovery.DeviceDiscoveryManager
 import dev.scrcpydroid.core.relay.HostMediaRelayManager
+import dev.scrcpydroid.core.target.TargetMonitorInstaller
 import dev.scrcpydroid.data.ConnectionRepository
 import dev.scrcpydroid.data.SettingsRepository
 import dev.scrcpydroid.data.model.DeviceConnection
@@ -22,6 +24,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -32,7 +35,8 @@ class MirrorSession @Inject constructor(
     private val discovery: DeviceDiscoveryManager,
     private val connections: ConnectionRepository,
     private val settings: SettingsRepository,
-    private val relay: HostMediaRelayManager
+    private val relay: HostMediaRelayManager,
+    private val targetMonitor: TargetMonitorInstaller
 ) {
     private val scope = CoroutineScope(Dispatchers.Main.immediate + SupervisorJob())
     private val operations = Mutex()
@@ -40,6 +44,10 @@ class MirrorSession @Inject constructor(
     private var retry: Job? = null
     private var initialConnection: Job? = null
     private var stopping = false
+    private var monitorSetup: Job? = null
+    private var monitorReady = false
+    private val _monitorNotice = MutableStateFlow<String?>(null)
+    val monitorNotice = _monitorNotice.asStateFlow()
     private val _status = MutableStateFlow<String?>(null)
     val status = _status.asStateFlow()
     private val _endpointChange = MutableStateFlow<String?>(null)
@@ -62,7 +70,9 @@ class MirrorSession @Inject constructor(
             discovery.discoveredDevices.collect {
                 val current = target ?: return@collect
                 val endpoint = discoveredEndpoint(current) ?: return@collect
-                if (endpoint.host != current.host || endpoint.port != current.port) {
+                if (client.state.value is ScrcpyState.Error &&
+                    (endpoint.host != current.host || endpoint.port != current.port)
+                ) {
                     reconnect()
                 }
             }
@@ -82,14 +92,16 @@ class MirrorSession @Inject constructor(
                 ) return@withLock
 
                 if (target != null) relay.stopRelay()
+                monitorSetup?.cancel()
+                monitorReady = false
+                _monitorNotice.value = null
                 target = null
                 _endpointChange.value = null
                 _status.value = null
                 try {
                     val saved = connections.getConnection(host, port)
                     val requested = saved ?: DeviceConnection(host = host, port = port)
-                    val advertised = discoveredEndpoint(requested) ?: requested
-                    connect(advertised)
+                    connectSavedTarget(requested)
                 } catch (error: Exception) {
                     if (error is CancellationException) throw error
                     client.disconnect(userRequested = false)
@@ -105,7 +117,7 @@ class MirrorSession @Inject constructor(
     private fun discoveredEndpoint(device: DeviceConnection): DeviceConnection? {
         if (device.id.isBlank() || device.discoveryId.isBlank()) return null
         val endpoints = discovery.discoveredDevices.value.filter {
-            !it.isPairing && it.deviceId == device.discoveryId
+            !it.isPairing && it.deviceId.equals(device.discoveryId, ignoreCase = true)
         }
         val endpoint = endpoints.firstOrNull { it.host == device.host && it.port == device.port }
             ?: endpoints.firstOrNull { it.serviceType.startsWith(DeviceDiscoveryManager.SERVICE_TYPE_TLS_CONNECT.trimEnd('.')) }
@@ -113,14 +125,39 @@ class MirrorSession @Inject constructor(
         return endpoint?.let { device.copy(host = it.host, port = it.port) }
     }
 
-    private suspend fun connect(device: DeviceConnection) {
+    private suspend fun connectSavedTarget(device: DeviceConnection): DeviceConnection {
+        val advertised = discoveredEndpoint(device)
+        if (advertised == null || advertised == device) return connect(device)
+        // A working legacy endpoint can stay valid while Wireless Debugging advertises other ports.
+        val first = if (device.port == 5555) device else advertised
+        val fallback = if (first == device) advertised else device
+        return try {
+            connect(first)
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Exception) {
+            try {
+                connect(fallback)
+            } catch (fallbackError: CancellationException) {
+                throw fallbackError
+            } catch (fallbackError: Exception) {
+                // Prefer the error from the endpoint the user originally saved.
+                throw if (first == device) error else fallbackError
+            }
+        }
+    }
+
+    private suspend fun connect(device: DeviceConnection): DeviceConnection {
         val options = settings.getOptionsForDevice(device.host, device.port, device.id)
-        client.connect(device.host, device.port, options, expectedDeviceId = device.id)
+        client.connect(device.host, device.port, options, expectedDeviceId = device.id, expectedSerial = device.adbSerial)
         val observedId = discovery.discoveredDevices.value.firstOrNull {
             !it.isPairing && it.host == device.host && it.port == device.port
         }?.deviceId.orEmpty()
         val verified = device.copy(
-            id = client.getDeviceId(),
+            id = client.getDeviceId().takeUnless {
+                it.isBlank() || (it == client.getDeviceSerial() && device.id.isNotBlank())
+            } ?: device.id,
+            adbSerial = client.getDeviceSerial().ifBlank { device.adbSerial },
             deviceName = client.getDeviceInfo()?.name.orEmpty(),
             discoveryId = device.discoveryId.ifBlank { observedId.ifBlank { client.getDeviceSerial() } }
         )
@@ -131,6 +168,26 @@ class MirrorSession @Inject constructor(
             android.util.Log.w("MirrorSession", "Could not save the new endpoint", error)
         }
         relay.onConnectionRestored(client.getDadb())
+        ensureTargetMonitor()
+        return verified
+    }
+
+    private fun ensureTargetMonitor() {
+        if (monitorReady) return
+        val adb = client.getDadb() ?: return
+        monitorSetup?.cancel()
+        monitorSetup = scope.launch {
+            try {
+                withContext(Dispatchers.IO) { targetMonitor.ensureRunning(adb) }
+                monitorReady = true
+                _monitorNotice.value = null
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                Log.w("MirrorSession", "Target monitor setup failed", error)
+                _monitorNotice.value = error.message ?: "Target monitor setup failed"
+            }
+        }
     }
 
     fun reconnect() {
@@ -143,8 +200,7 @@ class MirrorSession @Inject constructor(
                     _status.value = "Waiting for ${device.displayName}…"
                     delay(wait)
                     try {
-                        val endpoint = discoveredEndpoint(device) ?: device
-                        connect(endpoint)
+                        val endpoint = connectSavedTarget(device)
                         val changed = endpoint.host != device.host || endpoint.port != device.port
                         _status.value = null
                         if (changed) _endpointChange.value = "${endpoint.host}:${endpoint.port}"
@@ -168,6 +224,7 @@ class MirrorSession @Inject constructor(
         stopping = true
         retry?.cancel()
         initialConnection?.cancel()
+        monitorSetup?.cancel()
         scope.launch {
             try {
                 operations.withLock {

@@ -88,7 +88,8 @@ class ScrcpyClient @Inject constructor(
         host: String,
         port: Int,
         options: ScrcpyOptions = ScrcpyOptions(),
-        expectedDeviceId: String = ""
+        expectedDeviceId: String = "",
+        expectedSerial: String = ""
     ) = withContext(Dispatchers.IO) {
         var startupWatchdog: Job? = null
         try {
@@ -104,9 +105,9 @@ class ScrcpyClient @Inject constructor(
                 delay(15_000)
                 runCatching { dadb.close() }
             }
-            if (expectedDeviceId.isNotBlank() && adbConnectionManager.deviceId != expectedDeviceId) {
-                throw IOException("The endpoint belongs to a different device")
-            }
+            verifyDeviceIdentity(
+                expectedDeviceId, expectedSerial, adbConnectionManager.deviceId, adbConnectionManager.serial
+            )
 
             // Disable auto-rotate on controlled device so it follows controller device exclusively
             try {
@@ -506,4 +507,19 @@ class ScrcpyClient @Inject constructor(
 
         deviceInfo = null
     }
+}
+
+
+internal class DeviceIdentityException(message: String) : IOException(message)
+
+internal fun verifyDeviceIdentity(expectedId: String, expectedSerial: String, deviceId: String, serial: String) {
+    if (expectedId.isBlank() && expectedSerial.isBlank()) return
+    if (expectedId.isNotBlank() && (expectedId == deviceId || expectedId == serial)) return
+    if (expectedSerial.isNotBlank() && expectedSerial == serial &&
+        (deviceId == serial || expectedId == expectedSerial || expectedId.isBlank())
+    ) return
+    if (deviceId.isBlank() || (deviceId == serial && expectedSerial.isBlank())) {
+        throw DeviceIdentityException("Could not verify this saved device. Try connecting again.")
+    }
+    throw DeviceIdentityException("The endpoint belongs to a different device")
 }

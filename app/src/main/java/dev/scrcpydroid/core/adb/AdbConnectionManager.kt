@@ -56,18 +56,10 @@ class AdbConnectionManager @Inject constructor(
                 "$host:$port"
             }
 
-            serial = runCatching { dadbInstance.shell("getprop ro.serialno").output.trim() }
-                .getOrDefault("").takeUnless { it == "unknown" }.orEmpty()
-            val devId = try {
-                val androidId = dadbInstance.shell("settings get secure android_id").output.trim()
-                if (androidId.isNotBlank() && androidId != "null") {
-                    androidId
-                } else {
-                    serial
-                }
-            } catch (_: Exception) {
-                ""
-            }
+            serial = readIdentity(dadbInstance, "getprop ro.serialno")
+            val androidId = readIdentity(dadbInstance, "settings get secure android_id")
+                .takeIf { it.matches(Regex("[0-9a-fA-F]{16}")) }.orEmpty()
+            val devId = androidId.ifBlank { serial }
             currentDeviceId = devId
 
             _connectionState.value = ConnectionState.Connected(deviceName, devId)
@@ -79,6 +71,14 @@ class AdbConnectionManager @Inject constructor(
             disconnectInternal()
             Result.failure(e)
         }
+    }
+
+    private fun readIdentity(device: DeviceAdb, command: String): String {
+        return runCatching { device.shell(command) }.getOrNull()
+            ?.takeIf { it.exitCode == 0 }
+            ?.output?.trim()
+            ?.takeIf { it.isNotBlank() && it != "null" && it != "unknown" && it.none(Char::isWhitespace) }
+            .orEmpty()
     }
 
     suspend fun disconnect() = withContext(Dispatchers.IO) {

@@ -6,6 +6,7 @@ import dagger.hilt.android.lifecycle.HiltViewModel
 import dev.scrcpydroid.core.adb.AdbPairingManager
 import dev.scrcpydroid.core.discovery.DeviceDiscoveryManager
 import dev.scrcpydroid.core.discovery.DiscoveredDevice
+import dev.scrcpydroid.core.discovery.nearbyDevices
 import dev.scrcpydroid.core.ota.AppReleaseInfo
 import dev.scrcpydroid.core.ota.DownloadProgress
 import dev.scrcpydroid.core.ota.OtaUpdateManager
@@ -109,20 +110,10 @@ class HomeViewModel @Inject constructor(
 
         // Collect discovered devices from mDNS
         viewModelScope.launch {
-            discoveryManager.discoveredDevices.combine(connectionRepository.getRecentConnections()) { devices, saved ->
-                devices.map { device ->
-                    val known = saved.firstOrNull {
-                        (device.deviceId.isNotBlank() && device.deviceId.equals(it.discoveryId, ignoreCase = true)) ||
-                            (device.host == it.host && device.port == it.port)
-                    }
-                    val name = known?.customName?.takeIf { it.isNotBlank() }
-                        ?: known?.deviceName?.takeIf {
-                            it.isNotBlank() && device.name.startsWith("adb-", ignoreCase = true)
-                        }
-                        ?: device.name
-                    device.copy(name = name)
-                }
-            }.collect { devices ->
+            discoveryManager.discoveredDevices.combine(
+                connectionRepository.getRecentConnections(),
+                ::nearbyDevices
+            ).collect { devices ->
                 _uiState.update { it.copy(discoveredDevices = devices) }
             }
         }

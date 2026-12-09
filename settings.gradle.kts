@@ -14,4 +14,4 @@ dependencyResolutionManagement {
     }
 }
 rootProject.name = "ScrcpyDroid"
-include(":app")
+include(":app", ":target-monitor")

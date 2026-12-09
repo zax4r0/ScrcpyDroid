@@ -36,7 +36,8 @@ private data class TouchEventData(
     val y: Int,
     val screenWidth: Int,
     val screenHeight: Int,
-    val pressure: Float
+    val pressure: Float,
+    val writer: ControlMessageWriter
 )
 
 data class MirrorUiState(
@@ -76,28 +77,31 @@ class MirrorViewModel @Inject constructor(
     val port: Int = savedStateHandle["port"] ?: 5555
     private var lastAttachedSurface: Surface? = null
     val reconnectStatus = mirrorSession.status
+    val targetMonitorNotice = mirrorSession.monitorNotice
     val audioNotice = scrcpyClient.audioNotice
 
-    private val touchChannel = Channel<TouchEventData>(capacity = 128)
+    private val touchEvents = ArrayDeque<TouchEventData>()
+    private val touchAvailable = Channel<Unit>(Channel.CONFLATED)
 
     init {
-        // Dedicated low-latency touch worker loop (zero coroutine allocations per touch event)
         viewModelScope.launch(Dispatchers.IO) {
-            for (touch in touchChannel) {
-                val writer = scrcpyClient.getControlWriter() ?: continue
-                try {
-                    writer.injectTouchEvent(
-                        action = touch.action,
-                        pointerId = touch.pointerId,
-                        x = touch.x,
-                        y = touch.y,
-                        screenWidth = touch.screenWidth,
-                        screenHeight = touch.screenHeight,
-                        pressure = touch.pressure
-                    )
-                } catch (e: Exception) {
-                    Log.e(TAG, "Failed to inject touch event", e)
-                    handleConnectionFailure(e)
+            for (signal in touchAvailable) {
+                while (true) {
+                    val touch = synchronized(touchEvents) { touchEvents.removeFirstOrNull() } ?: break
+                    if (touch.writer !== scrcpyClient.getControlWriter()) continue
+                    try {
+                        touch.writer.injectTouchEvent(
+                            action = touch.action,
+                            pointerId = touch.pointerId,
+                            x = touch.x,
+                            y = touch.y,
+                            screenWidth = touch.screenWidth,
+                            screenHeight = touch.screenHeight,
+                            pressure = touch.pressure
+                        )
+                    } catch (error: IOException) {
+                        if (touch.writer === scrcpyClient.getControlWriter()) handleConnectionFailure(error)
+                    }
                 }
             }
         }
@@ -274,17 +278,27 @@ class MirrorViewModel @Inject constructor(
             else -> action
         }
 
-        touchChannel.trySend(
-            TouchEventData(
-                action = scrcpyAction,
-                pointerId = 0L,
-                x = x.toInt().coerceIn(0, width),
-                y = y.toInt().coerceIn(0, height),
-                screenWidth = width,
-                screenHeight = height,
-                pressure = pressure
-            )
+        val writer = scrcpyClient.getControlWriter() ?: return
+        val touch = TouchEventData(
+            action = scrcpyAction,
+            pointerId = 0L,
+            x = x.toInt().coerceIn(0, width),
+            y = y.toInt().coerceIn(0, height),
+            screenWidth = width,
+            screenHeight = height,
+            pressure = pressure,
+            writer = writer
         )
+        synchronized(touchEvents) {
+            val previous = touchEvents.lastOrNull()
+            if (touch.action == ControlMessageWriter.ACTION_MOVE &&
+                previous?.action == ControlMessageWriter.ACTION_MOVE && previous.writer === writer
+            ) {
+                touchEvents.removeLast()
+            }
+            touchEvents.addLast(touch)
+        }
+        touchAvailable.trySend(Unit)
     }
 
     fun pressBack() {

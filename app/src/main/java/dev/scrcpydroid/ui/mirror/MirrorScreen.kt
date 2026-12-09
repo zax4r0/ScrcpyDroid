@@ -120,6 +120,7 @@ fun MirrorScreen(
     viewModel: MirrorViewModel = hiltViewModel()
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val targetMonitorNotice by viewModel.targetMonitorNotice.collectAsStateWithLifecycle()
     val audioNotice by viewModel.audioNotice.collectAsStateWithLifecycle()
     val reconnectStatus by viewModel.reconnectStatus.collectAsStateWithLifecycle()
     val relayState by viewModel.relayState.collectAsStateWithLifecycle()
@@ -129,6 +130,9 @@ fun MirrorScreen(
     val context = LocalContext.current
     LaunchedEffect(audioNotice, relayState.error) {
         (relayState.error ?: audioNotice)?.let { Toast.makeText(context, it, Toast.LENGTH_LONG).show() }
+    }
+    LaunchedEffect(targetMonitorNotice) {
+        targetMonitorNotice?.let { Toast.makeText(context, it, Toast.LENGTH_LONG).show() }
     }
     val view = LocalView.current
     val activity = context as? Activity

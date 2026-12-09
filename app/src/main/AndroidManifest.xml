@@ -37,21 +37,6 @@
             </intent-filter>
         </activity>
 
-        <activity
-            android:name=".target.TargetStatusActivity"
-            android:exported="true"
-            android:label="ScrcpyDroid Target">
-            <intent-filter>
-                <action android:name="android.intent.action.MAIN" />
-                <category android:name="android.intent.category.LAUNCHER" />
-            </intent-filter>
-        </activity>
-
-        <service
-            android:name=".target.TargetStatusService"
-            android:exported="false"
-            android:foregroundServiceType="connectedDevice" />
-
         <service
             android:name=".core.scrcpy.MirrorSessionService"
             android:exported="false"

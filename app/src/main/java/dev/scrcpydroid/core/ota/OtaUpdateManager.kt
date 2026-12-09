@@ -9,6 +9,7 @@ import android.util.Log
 import androidx.core.content.FileProvider
 import dagger.hilt.android.qualifiers.ApplicationContext
 import dev.scrcpydroid.BuildConfig
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
@@ -74,31 +75,43 @@ class OtaUpdateManager @Inject constructor(
 
     suspend fun checkForUpdates(repoOrUrl: String? = null, includePrereleases: Boolean = false): UpdateCheckResult = withContext(Dispatchers.IO) {
         try {
-            val endpoint = when {
-                !repoOrUrl.isNullOrBlank() && (repoOrUrl.startsWith("http://") || repoOrUrl.startsWith("https://")) -> repoOrUrl
-                includePrereleases -> {
-                    val repo = if (repoOrUrl.isNullOrBlank()) DEFAULT_REPO else repoOrUrl
-                    "https://api.github.com/repos/$repo/releases"
-                }
-                else -> {
-                    val repo = if (repoOrUrl.isNullOrBlank()) DEFAULT_REPO else repoOrUrl
-                    "https://api.github.com/repos/$repo/releases/latest"
-                }
+            val repo = repoOrUrl?.takeIf { it.isNotBlank() } ?: DEFAULT_REPO
+            val usePublicReleasePage = repo.equals(DEFAULT_REPO, ignoreCase = true)
+            val stableVersion = if (usePublicReleasePage && !includePrereleases) {
+                runCatching { latestStableVersion() }.getOrNull()
+            } else null
+
+            if (stableVersion != null && !isVersionNewer(stableVersion, currentVersion)) {
+                return@withContext UpdateCheckResult.UpToDate(currentVersion)
             }
-            val url = URL(endpoint)
-            val connection = (url.openConnection() as HttpURLConnection).apply {
-                requestMethod = "GET"
+
+            val endpoint = when {
+                repo.startsWith("http://") || repo.startsWith("https://") -> repo
+                includePrereleases -> "https://api.github.com/repos/$repo/releases"
+                else -> "https://api.github.com/repos/$repo/releases/latest"
+            }
+            val connection = (URL(endpoint).openConnection() as HttpURLConnection).apply {
                 connectTimeout = 8_000
                 readTimeout = 8_000
-                setRequestProperty("Accept", "application/vnd.github.v3+json")
+                setRequestProperty("Accept", "application/vnd.github+json")
                 setRequestProperty("User-Agent", "ScrcpyDroid-App")
             }
 
-            if (connection.responseCode != 200) {
-                return@withContext UpdateCheckResult.Error("Server returned code ${connection.responseCode}")
+            val body = try {
+                when (val status = connection.responseCode) {
+                    200 -> connection.inputStream.bufferedReader().use { it.readText() }
+                    403, 429 -> {
+                        if (usePublicReleasePage) {
+                            val version = stableVersion ?: runCatching { latestStableVersion() }.getOrNull()
+                            if (version != null) return@withContext stableUpdate(version)
+                        }
+                        return@withContext UpdateCheckResult.Error("GitHub temporarily limited update checks. Try again later.")
+                    }
+                    else -> return@withContext UpdateCheckResult.Error("Update check failed (HTTP $status)")
+                }
+            } finally {
+                connection.disconnect()
             }
-
-            val body = connection.inputStream.bufferedReader().use { it.readText() }
             val parsedJson = json.parseToJsonElement(body)
 
             val targetRelease = if (parsedJson is kotlinx.serialization.json.JsonArray) {
@@ -138,15 +151,45 @@ class OtaUpdateManager @Inject constructor(
                 isPrerelease = isPrerelease
             )
 
-            if ((isNewer || (includePrereleases && cleanVersion != currentVersion)) && finalUrl.isNotBlank()) {
+            if (isNewer && finalUrl.isNotBlank()) {
                 UpdateCheckResult.Available(info)
             } else {
                 UpdateCheckResult.UpToDate(currentVersion)
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.e(TAG, "Update check failed: ${e.message}", e)
             UpdateCheckResult.Error(e.message ?: "Failed to check for updates")
         }
+    }
+
+    private fun latestStableVersion(): String? {
+        val latest = URL("https://github.com/$DEFAULT_REPO/releases/latest")
+        val connection = (latest.openConnection() as HttpURLConnection).apply {
+            instanceFollowRedirects = false
+            connectTimeout = 8_000
+            readTimeout = 8_000
+        }
+        return try {
+            if (connection.responseCode in 300..399) {
+                stableVersionFromRedirect(latest, connection.getHeaderField("Location"), DEFAULT_REPO)
+            } else null
+        } finally {
+            connection.disconnect()
+        }
+    }
+
+    private fun stableUpdate(version: String): UpdateCheckResult {
+        if (!isVersionNewer(version, currentVersion)) return UpdateCheckResult.UpToDate(currentVersion)
+        return UpdateCheckResult.Available(
+            AppReleaseInfo(
+                versionName = version,
+                releaseNotes = "GitHub release notes are temporarily unavailable.",
+                downloadUrl = "https://github.com/$DEFAULT_REPO/releases/download/v$version/ScrcpyDroid-v$version.apk",
+                isNewer = true
+            )
+        )
     }
 
     private fun isVersionNewer(remote: String, current: String): Boolean {
@@ -222,4 +265,18 @@ class OtaUpdateManager @Inject constructor(
             Log.e(TAG, "Install failed: ${e.message}", e)
         }
     }
+}
+
+
+internal fun stableVersionFromRedirect(latest: URL, location: String?, repo: String): String? {
+    if (location.isNullOrBlank()) return null
+    val redirected = runCatching { URL(latest, location) }.getOrNull() ?: return null
+    if (redirected.protocol != "https" || !redirected.host.equals("github.com", ignoreCase = true) ||
+        redirected.userInfo != null || redirected.port !in listOf(-1, 443)
+    ) return null
+    val parts = redirected.path.trim('/').split('/')
+    if (parts.size != 5 || !parts.take(2).joinToString("/").equals(repo, ignoreCase = true) ||
+        parts[2] != "releases" || parts[3] != "tag"
+    ) return null
+    return Regex("v([0-9]+\\.[0-9]+\\.[0-9]+)").matchEntire(parts[4])?.groupValues?.get(1)
 }

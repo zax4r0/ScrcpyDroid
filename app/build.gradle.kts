@@ -7,7 +7,22 @@ plugins {
     alias(libs.plugins.kotlin.serialization)
 }
 
+val targetMonitorAssets = layout.buildDirectory.dir("generated/targetMonitorAssets")
+val bundleTargetMonitor by tasks.registering(Sync::class) {
+    dependsOn(":target-monitor:assembleRelease")
+    from(project(":target-monitor").layout.buildDirectory.file("outputs/apk/release/target-monitor-release.apk")) {
+        rename { "target-monitor.apk" }
+    }
+    into(targetMonitorAssets)
+}
+
+tasks.named("preBuild") {
+    dependsOn(bundleTargetMonitor)
+}
+
 android {
+    sourceSets.getByName("main").assets.srcDir(targetMonitorAssets)
+
     namespace = "dev.scrcpydroid"
     compileSdk = 35
 
@@ -15,8 +30,8 @@ android {
         applicationId = "dev.scrcpydroid"
         minSdk = 26
         targetSdk = 35
-        versionCode = 20
-        versionName = "1.0.19"
+        versionCode = 21
+        versionName = "1.0.20"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }

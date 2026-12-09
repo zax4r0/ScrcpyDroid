@@ -12,7 +12,6 @@ import android.net.NetworkCapabilities
 import android.net.NetworkRequest
 import android.os.IBinder
 import androidx.core.app.NotificationCompat
-import dev.scrcpydroid.R
 import java.net.Inet4Address
 
 class TargetStatusService : Service() {
@@ -52,7 +51,7 @@ class TargetStatusService : Service() {
             )
             registered = true
         }
-        return START_NOT_STICKY
+        return START_STICKY
     }
 
     private fun showStatus() {
@@ -64,14 +63,11 @@ class TargetStatusService : Service() {
     }
 
     private fun notification(status: String, alert: Boolean) = NotificationCompat.Builder(this, CHANNEL)
-        .setSmallIcon(R.mipmap.ic_launcher)
+        .setSmallIcon(android.R.drawable.stat_notify_sync)
         .setContentTitle("ScrcpyDroid Target")
         .setContentText(status)
         .setSilent(!alert)
         .setOngoing(true)
-        .setContentIntent(
-            PendingIntent.getActivity(this, 0, Intent(this, TargetStatusActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
-        )
         .addAction(
             0, "Stop watching",
             PendingIntent.getService(

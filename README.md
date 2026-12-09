@@ -69,7 +69,7 @@
 ### 4. Background sessions and target status
 
 - Allow notifications on the controller to see the active mirroring session, endpoint changes, and the Disconnect action. Switching apps releases the video decoder and leaves the transport owned by the foreground service.
-- Optionally install the same APK on the controlled phone and open **ScrcpyDroid Target**. Tap **Watch Wi-Fi changes** to receive local IP-change and disconnect alerts. Wireless Debugging remains managed by Android. The controller uses mDNS to find an updated Wireless Debugging endpoint and restart scrcpy if needed.
+- On the first successful connection, the controller installs and starts the bundled headless target monitor over ADB. The monitor shows Wi-Fi address changes in a notification on the controlled phone. Android manages Wireless Debugging, and the controller uses mDNS to find an updated endpoint and restart scrcpy if needed.
 - Camera and microphone relay uses a private per-session RTSP URL on Wi-Fi. The controller and target need a LAN route to one another. RTSP is unencrypted, and possession of the URL grants access to the stream.
 
 ---

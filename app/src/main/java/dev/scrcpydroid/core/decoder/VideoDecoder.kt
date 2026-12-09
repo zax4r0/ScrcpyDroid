@@ -258,34 +258,31 @@ class VideoDecoder @Inject constructor() {
 
     private fun drainOutput(gen: Int, mediaCodec: MediaCodec, bufferInfo: MediaCodec.BufferInfo) {
         while (isSessionActive(gen)) {
+            var latest = -1
             try {
                 var outputIndex = mediaCodec.dequeueOutputBuffer(bufferInfo, DEQUEUE_TIMEOUT_US)
                 while (isSessionActive(gen)) {
                     when {
                         outputIndex >= 0 -> {
-                            val surface = synchronized(this) { currentSurface }
-                            if (surface != null && surface.isValid) {
-                                try {
-                                    mediaCodec.releaseOutputBuffer(outputIndex, true)
-                                } catch (e: Exception) {
-                                    try { mediaCodec.releaseOutputBuffer(outputIndex, false) } catch (_: Exception) {}
-                                }
-                            } else {
-                                try { mediaCodec.releaseOutputBuffer(outputIndex, false) } catch (_: Exception) {}
-                            }
+                            // Intermediate frames have already been decoded. Avoid building a
+                            // presentation backlog when several frames become ready at once.
+                            if (latest >= 0) mediaCodec.releaseOutputBuffer(latest, false)
+                            latest = outputIndex
                         }
                         outputIndex == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
                             handleFormatChanged(mediaCodec.outputFormat)
                         }
-                        else -> {
-                            break
-                        }
+                        else -> break
                     }
                     outputIndex = mediaCodec.dequeueOutputBuffer(bufferInfo, 0L)
                 }
-            } catch (e: Exception) {
-                if (isSessionActive(gen)) throw e
-                break
+                if (latest >= 0) {
+                    val surface = synchronized(this) { currentSurface }
+                    mediaCodec.releaseOutputBuffer(latest, isSessionActive(gen) && surface?.isValid == true)
+                }
+            } catch (error: Exception) {
+                if (isSessionActive(gen)) throw error
+                return
             }
         }
     }
