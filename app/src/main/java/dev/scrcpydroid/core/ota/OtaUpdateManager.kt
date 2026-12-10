@@ -1,38 +1,35 @@
 package dev.scrcpydroid.core.ota
 
 import android.content.Context
-import android.content.Intent
 import android.content.pm.PackageManager
-import android.net.Uri
 import android.os.Build
 import android.util.Log
-import androidx.core.content.FileProvider
 import dagger.hilt.android.qualifiers.ApplicationContext
 import dev.scrcpydroid.BuildConfig
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.flow
-import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
-import java.io.File
-import java.io.FileOutputStream
+import kotlinx.serialization.json.longOrNull
 import java.net.HttpURLConnection
 import java.net.URL
 import javax.inject.Inject
 import javax.inject.Singleton
 
+@Serializable
 data class AppReleaseInfo(
     val versionName: String,
     val releaseNotes: String,
     val downloadUrl: String,
     val isNewer: Boolean,
-    val isPrerelease: Boolean = false
+    val isPrerelease: Boolean = false,
+    val sizeBytes: Long? = null,
+    val sha256: String? = null
 )
 
 sealed interface UpdateCheckResult {
@@ -41,12 +38,6 @@ sealed interface UpdateCheckResult {
     data class Available(val info: AppReleaseInfo) : UpdateCheckResult
     data class UpToDate(val currentVersion: String) : UpdateCheckResult
     data class Error(val message: String) : UpdateCheckResult
-}
-
-sealed interface DownloadProgress {
-    data class Downloading(val progress: Float, val downloadedBytes: Long, val totalBytes: Long) : DownloadProgress
-    data class Completed(val file: File) : DownloadProgress
-    data class Failed(val error: String) : DownloadProgress
 }
 
 @Singleton
@@ -130,25 +121,25 @@ class OtaUpdateManager @Inject constructor(
             val bodyNotes = targetRelease["body"]?.jsonPrimitive?.content ?: "Bug fixes and improvements"
             val isPrerelease = targetRelease["prerelease"]?.jsonPrimitive?.booleanOrNull ?: false
 
-            var apkUrl: String? = null
-            targetRelease["assets"]?.jsonArray?.forEach { assetElement ->
-                val assetObj = assetElement.jsonObject
-                val name = assetObj["name"]?.jsonPrimitive?.content ?: ""
-                val browserUrl = assetObj["browser_download_url"]?.jsonPrimitive?.content
-                if (name.endsWith(".apk", ignoreCase = true) && browserUrl != null) {
-                    apkUrl = browserUrl
-                }
+            val apks = targetRelease["assets"]?.jsonArray.orEmpty().map { it.jsonObject }.filter {
+                it["name"]?.jsonPrimitive?.content?.endsWith(".apk", ignoreCase = true) == true &&
+                    it["browser_download_url"]?.jsonPrimitive?.content?.startsWith("https://") == true
             }
-
+            val asset = apks.firstOrNull { it["name"]?.jsonPrimitive?.content == "ScrcpyDroid-v$cleanVersion.apk" }
+                ?: apks.firstOrNull()
             val isNewer = isVersionNewer(cleanVersion, currentVersion)
-            val finalUrl = apkUrl ?: ""
+            val finalUrl = asset?.get("browser_download_url")?.jsonPrimitive?.content.orEmpty()
+            val sha256 = asset?.get("digest")?.jsonPrimitive?.content?.removePrefix("sha256:")
+                ?.takeIf { it.matches(Regex("[0-9a-fA-F]{64}")) }
 
             val info = AppReleaseInfo(
                 versionName = cleanVersion,
                 releaseNotes = bodyNotes,
                 downloadUrl = finalUrl,
                 isNewer = isNewer,
-                isPrerelease = isPrerelease
+                isPrerelease = isPrerelease,
+                sizeBytes = asset?.get("size")?.jsonPrimitive?.longOrNull?.takeIf { it > 0 },
+                sha256 = sha256
             )
 
             if (isNewer && finalUrl.isNotBlank()) {
@@ -208,65 +199,7 @@ class OtaUpdateManager @Inject constructor(
         return false
     }
 
-    fun downloadApk(downloadUrl: String): Flow<DownloadProgress> = flow {
-        val updatesDir = File(context.cacheDir, "updates").apply { mkdirs() }
-        val targetFile = File(updatesDir, "ScrcpyDroid-update.apk")
-        if (targetFile.exists()) targetFile.delete()
-
-        try {
-            val url = URL(downloadUrl)
-            val connection = (url.openConnection() as HttpURLConnection).apply {
-                connectTimeout = 15_000
-                readTimeout = 15_000
-                instanceFollowRedirects = true
-            }
-
-            val totalBytes = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-                connection.contentLengthLong
-            } else {
-                connection.contentLength.toLong()
-            }
-
-            var downloadedBytes = 0L
-            connection.inputStream.use { input ->
-                FileOutputStream(targetFile).use { output ->
-                    val buffer = ByteArray(8 * 1024)
-                    var bytesRead: Int
-                    while (input.read(buffer).also { bytesRead = it } != -1) {
-                        output.write(buffer, 0, bytesRead)
-                        downloadedBytes += bytesRead
-                        val progress = if (totalBytes > 0) downloadedBytes.toFloat() / totalBytes else 0f
-                        emit(DownloadProgress.Downloading(progress, downloadedBytes, totalBytes))
-                    }
-                }
-            }
-
-            emit(DownloadProgress.Completed(targetFile))
-        } catch (e: Exception) {
-            Log.e(TAG, "Download error: ${e.message}", e)
-            emit(DownloadProgress.Failed(e.message ?: "Download failed"))
-        }
-    }.flowOn(Dispatchers.IO)
-
-    fun installApk(file: File) {
-        try {
-            val uri: Uri = FileProvider.getUriForFile(
-                context,
-                "${context.packageName}.fileprovider",
-                file
-            )
-
-            val intent = Intent(Intent.ACTION_VIEW).apply {
-                setDataAndType(uri, "application/vnd.android.package-archive")
-                flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK
-            }
-            context.startActivity(intent)
-        } catch (e: Exception) {
-            Log.e(TAG, "Install failed: ${e.message}", e)
-        }
-    }
 }
-
 
 internal fun stableVersionFromRedirect(latest: URL, location: String?, repo: String): String? {
     if (location.isNullOrBlank()) return null

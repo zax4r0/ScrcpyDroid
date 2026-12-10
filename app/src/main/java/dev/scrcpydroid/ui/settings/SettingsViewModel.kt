@@ -3,7 +3,8 @@ package dev.scrcpydroid.ui.settings
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
-import dev.scrcpydroid.core.ota.DownloadProgress
+import dev.scrcpydroid.core.ota.AppReleaseInfo
+import dev.scrcpydroid.core.ota.OtaInstaller
 import dev.scrcpydroid.core.ota.OtaUpdateManager
 import dev.scrcpydroid.core.ota.UpdateCheckResult
 import dev.scrcpydroid.data.SettingsRepository
@@ -28,25 +29,25 @@ data class SettingsUiState(
     val turnScreenOffOnConnect: Boolean = false,
     val autoWakeOnConnect: Boolean = true,
     val clipboardSync: Boolean = true,
-    val autoUnlockOnConnect: Boolean = true,
     val devicePassword: String = "",
     val dynamicColor: Boolean = true,
     val darkThemeMode: String = "system",
     val otaRepo: String = "zax4r0/ScrcpyDroid",
     val includePrereleases: Boolean = false,
     val appVersion: String = "1.0.0",
-    val updateResult: UpdateCheckResult = UpdateCheckResult.Idle,
-    val downloadProgress: DownloadProgress? = null
+    val updateResult: UpdateCheckResult = UpdateCheckResult.Idle
 )
 
 @HiltViewModel
 class SettingsViewModel @Inject constructor(
     private val settingsRepository: SettingsRepository,
-    private val otaUpdateManager: OtaUpdateManager
+    private val otaUpdateManager: OtaUpdateManager,
+    private val otaInstaller: OtaInstaller
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(SettingsUiState())
     val uiState: StateFlow<SettingsUiState> = _uiState.asStateFlow()
+    val otaTransfer = otaInstaller.transfer
 
     init {
         _uiState.update { it.copy(appVersion = otaUpdateManager.currentVersion) }
@@ -68,7 +69,6 @@ class SettingsViewModel @Inject constructor(
                         turnScreenOffOnConnect = options.turnScreenOffOnConnect,
                         autoWakeOnConnect = options.autoWakeOnConnect,
                         clipboardSync = options.clipboardSync,
-                        autoUnlockOnConnect = options.autoUnlockOnConnect,
                         devicePassword = options.devicePassword
                     )
                 }
@@ -178,12 +178,6 @@ class SettingsViewModel @Inject constructor(
         }
     }
 
-    fun setAutoUnlockOnConnect(autoUnlock: Boolean) {
-        viewModelScope.launch {
-            settingsRepository.updateAutoUnlockOnConnect(autoUnlock)
-        }
-    }
-
     fun setDevicePassword(password: String) {
         viewModelScope.launch {
             settingsRepository.updateDevicePassword(password)
@@ -225,18 +219,11 @@ class SettingsViewModel @Inject constructor(
         }
     }
 
-    fun downloadAndInstall(url: String) {
-        viewModelScope.launch {
-            otaUpdateManager.downloadApk(url).collect { progress ->
-                _uiState.update { it.copy(downloadProgress = progress) }
-                if (progress is DownloadProgress.Completed) {
-                    otaUpdateManager.installApk(progress.file)
-                }
-            }
-        }
-    }
+    fun updateAction(release: AppReleaseInfo) = otaInstaller.act(release)
+
+    fun cancelUpdate() = otaInstaller.cancel()
 
     fun clearUpdateResult() {
-        _uiState.update { it.copy(updateResult = UpdateCheckResult.Idle, downloadProgress = null) }
+        _uiState.update { it.copy(updateResult = UpdateCheckResult.Idle) }
     }
 }

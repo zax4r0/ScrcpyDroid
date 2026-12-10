@@ -17,24 +17,16 @@ data class ScrcpyOptions(
     val turnScreenOffOnConnect: Boolean = false,
     val autoWakeOnConnect: Boolean = true,
     val clipboardSync: Boolean = true,
-    val autoUnlockOnConnect: Boolean = true,
     val devicePassword: String = ""
 ) {
     companion object {
         const val SCRCPY_VERSION = "3.1"
         fun serverPath(sessionId: String) = "/data/local/tmp/scrcpydroid-server-3.1-$sessionId.jar"
 
-        fun buildUnlockCommand(password: String?): String {
-            val wakeAndBouncer = "input keyevent 224 ; sleep 0.15 ; wm dismiss-keyguard ; sleep 0.15 ; input keyevent 82 ; sleep 0.2 ; input swipe 500 1600 500 600 150"
-            val pwd = password?.trim()
-            return if (pwd.isNullOrEmpty()) {
-                wakeAndBouncer
-            } else {
-                val escaped = pwd.replace(" ", "%s").replace("'", "'\\''")
-                "$wakeAndBouncer ; sleep 0.25 ; input text '$escaped' ; sleep 0.15 ; input keyevent 66"
-            }
-        }
     }
+
+    val keepPhysicalDisplayOff: Boolean
+        get() = autoWakeOnConnect || turnScreenOffOnConnect
 
     fun toServerArgs(sessionId: String = "-1"): String = buildString {
         append(SCRCPY_VERSION)
@@ -46,6 +38,7 @@ data class ScrcpyOptions(
             append(" audio_dup=$audioDup")
         }
         append(" control=$controlEnabled")
+        append(" power_on=false")
         append(" cleanup=true")
         append(" max_size=$maxSize")
         append(" video_bit_rate=$videoBitRate")
@@ -59,7 +52,7 @@ data class ScrcpyOptions(
         append(" stay_awake=$stayAwake")
         // The stock stay-awake flag only takes effect while the target is charging.
         // The cleanup helper restores the original timeout when a Wi-Fi session ends.
-        if (stayAwake && !turnScreenOffOnConnect) append(" screen_off_timeout=${Int.MAX_VALUE}")
+        if (stayAwake) append(" screen_off_timeout=${Int.MAX_VALUE}")
         append(" show_touches=$showTouches")
         append(" power_off_on_close=$powerOffOnClose")
         append(" clipboard_autosync=$clipboardSync")

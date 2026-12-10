@@ -65,7 +65,6 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.MediumTopAppBar
 import androidx.compose.material3.NavigationBar
@@ -106,6 +105,9 @@ import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.scrcpydroid.core.discovery.DiscoveredDevice
+import dev.scrcpydroid.ui.components.OtaProgressContent
+import dev.scrcpydroid.ui.components.otaActionLabel
+import dev.scrcpydroid.ui.components.otaCanCancel
 import dev.scrcpydroid.core.ota.DownloadProgress
 import dev.scrcpydroid.core.ota.UpdateCheckResult
 import dev.scrcpydroid.data.model.DeviceConnection
@@ -128,6 +130,7 @@ fun HomeScreen(
     viewModel: HomeViewModel = hiltViewModel()
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val otaTransfer by viewModel.otaTransfer.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
     val focusManager = LocalFocusManager.current
     var currentTab by rememberSaveable { mutableStateOf(HomeTab.CONNECT) }
@@ -264,15 +267,15 @@ fun HomeScreen(
                     contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp),
                     verticalArrangement = Arrangement.spacedBy(20.dp)
                 ) {
-                    // 1. OTA Update Banner (if available)
-                    if (uiState.updateResult is UpdateCheckResult.Available) {
+                    val release = otaTransfer?.release ?: (uiState.updateResult as? UpdateCheckResult.Available)?.info
+                    if (release != null && !uiState.updateBannerDismissed) {
                         item {
-                            val info = (uiState.updateResult as UpdateCheckResult.Available).info
                             OtaUpdateBanner(
-                                info = info,
-                                progress = uiState.downloadProgress,
-                                onDownload = { viewModel.startDownload(info.downloadUrl) },
-                                onDismiss = { viewModel.dismissUpdateBanner() }
+                                info = release,
+                                progress = otaTransfer?.progress,
+                                onAction = { viewModel.updateAction(release) },
+                                onCancel = viewModel::cancelUpdate,
+                                onDismiss = viewModel::dismissUpdateBanner
                             )
                         }
                     }
@@ -819,7 +822,6 @@ fun SavedDeviceCard(
                     val parts = mutableListOf<String>()
                     settings.maxSize?.let { parts.add(resolutionToLabel(it)) }
                     settings.maxFps?.let { parts.add("${it}fps") }
-                    if (settings.autoUnlock == true) parts.add("Auto-Unlock")
                     AssistChip(
                         onClick = onConfigureSettings,
                         label = {
@@ -1080,7 +1082,6 @@ fun DeviceSettingsDialog(
     var maxFps by remember { mutableStateOf(existing.maxFps ?: 60) }
     var videoCodec by remember { mutableStateOf(existing.videoCodec ?: "h264") }
     var audioEnabled by remember { mutableStateOf(existing.audioEnabled ?: true) }
-    var autoUnlock by remember { mutableStateOf(existing.autoUnlock ?: true) }
     var devicePassword by remember { mutableStateOf(existing.devicePassword ?: "") }
     var passwordVisible by remember { mutableStateOf(false) }
     var turnScreenOffOnConnect by remember { mutableStateOf(existing.turnScreenOffOnConnect ?: false) }
@@ -1272,27 +1273,11 @@ fun DeviceSettingsDialog(
 
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
 
-                    // Auto-Unlock for this device
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable { autoUnlock = !autoUnlock }
-                            .padding(vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text("Auto-Unlock", fontWeight = FontWeight.Medium)
-                            Text("Unlock screen automatically on connect", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
-                        Switch(checked = autoUnlock, onCheckedChange = { autoUnlock = it })
-                    }
-
                     // Device Password / PIN
                     OutlinedTextField(
                         value = devicePassword,
                         onValueChange = { devicePassword = it },
-                        label = { Text("Device Password / PIN") },
+                        label = { Text("PIN / password for manual unlock") },
                         singleLine = true,
                         shape = RoundedCornerShape(16.dp),
                         colors = OutlinedTextFieldDefaults.colors(
@@ -1363,7 +1348,6 @@ fun DeviceSettingsDialog(
                         maxFps = if (useCustom) maxFps else null,
                         videoCodec = if (useCustom) videoCodec else null,
                         audioEnabled = if (useCustom) audioEnabled else null,
-                        autoUnlock = if (useCustom) autoUnlock else null,
                         devicePassword = if (useCustom) devicePassword else null,
                         turnScreenOffOnConnect = if (useCustom) turnScreenOffOnConnect else null,
                         stayAwake = if (useCustom) stayAwake else null
@@ -1530,7 +1514,8 @@ fun WirelessPairingDialog(
 fun OtaUpdateBanner(
     info: dev.scrcpydroid.core.ota.AppReleaseInfo,
     progress: DownloadProgress?,
-    onDownload: () -> Unit,
+    onAction: () -> Unit,
+    onCancel: () -> Unit,
     onDismiss: () -> Unit
 ) {
     Card(
@@ -1602,46 +1587,15 @@ fun OtaUpdateBanner(
                 )
             }
 
-            when (progress) {
-                is DownloadProgress.Downloading -> {
-                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        LinearProgressIndicator(
-                            progress = { progress.progress },
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                        Text(
-                            text = "Downloading: ${(progress.progress * 100).toInt()}%",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onPrimaryContainer
-                        )
+            OtaProgressContent(progress)
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                otaActionLabel(progress)?.let { label ->
+                    Button(onClick = onAction, shape = RoundedCornerShape(18.dp)) {
+                        Text(label, fontWeight = FontWeight.Bold)
                     }
                 }
-                is DownloadProgress.Completed -> {
-                    Text(
-                        text = "Download complete. Tap to install.",
-                        style = MaterialTheme.typography.bodySmall,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.onPrimaryContainer
-                    )
-                }
-                is DownloadProgress.Failed -> {
-                    Text(
-                        text = "Download failed: ${progress.error}",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.error
-                    )
-                }
-                else -> {
-                    Button(
-                        onClick = onDownload,
-                        shape = RoundedCornerShape(18.dp),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = MaterialTheme.colorScheme.primary,
-                            contentColor = MaterialTheme.colorScheme.onPrimary
-                        )
-                    ) {
-                        Text("Download & Install", fontWeight = FontWeight.Bold)
-                    }
+                if (otaCanCancel(progress)) {
+                    TextButton(onClick = onCancel) { Text("Cancel download") }
                 }
             }
         }

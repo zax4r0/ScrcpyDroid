@@ -10,7 +10,6 @@ data class DeviceSettings(
     val maxFps: Int? = null,
     val videoCodec: String? = null, // "h264" or "h265"
     val audioEnabled: Boolean? = null,
-    val autoUnlock: Boolean? = null,
     val devicePassword: String? = null,
     val turnScreenOffOnConnect: Boolean? = null,
     val stayAwake: Boolean? = null

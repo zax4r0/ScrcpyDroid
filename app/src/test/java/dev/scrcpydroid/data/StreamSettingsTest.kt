@@ -52,6 +52,10 @@ class StreamSettingsTest {
         assertTrue(global.toServerArgs().contains("max_fps=120"))
         assertTrue(global.toServerArgs().contains("screen_off_timeout=${Int.MAX_VALUE}"))
         assertTrue(!global.copy(stayAwake = false).toServerArgs().contains("screen_off_timeout"))
-        assertTrue(!global.copy(turnScreenOffOnConnect = true).toServerArgs().contains("screen_off_timeout"))
+        assertTrue(global.copy(turnScreenOffOnConnect = true).toServerArgs().contains("screen_off_timeout"))
+        assertTrue(global.toServerArgs().contains("power_on=false"))
+        assertTrue(global.keepPhysicalDisplayOff)
+        assertTrue(!global.copy(autoWakeOnConnect = false).keepPhysicalDisplayOff)
+        assertTrue(global.copy(autoWakeOnConnect = false, turnScreenOffOnConnect = true).keepPhysicalDisplayOff)
     }
 }

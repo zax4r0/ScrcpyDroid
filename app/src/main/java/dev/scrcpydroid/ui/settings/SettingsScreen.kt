@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -56,7 +57,6 @@ import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
@@ -75,6 +75,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -86,6 +87,9 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
+import dev.scrcpydroid.ui.components.OtaProgressContent
+import dev.scrcpydroid.ui.components.otaActionLabel
+import dev.scrcpydroid.ui.components.otaCanCancel
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 
@@ -133,6 +137,8 @@ fun SettingsContent(
     modifier: Modifier = Modifier
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val otaTransfer by viewModel.otaTransfer.collectAsStateWithLifecycle()
+    var showTransferDetails by rememberSaveable { mutableStateOf(false) }
     val scrollState = rememberScrollState()
     var showPasswordDialog by remember { mutableStateOf(false) }
 
@@ -629,8 +635,8 @@ fun SettingsContent(
 
                         // Wake Screen on Connect
                         ListItem(
-                            headlineContent = { Text("Wake Screen on Connect", fontWeight = FontWeight.Medium) },
-                            supportingContent = { Text("Automatically wake display when starting mirroring session") },
+                            headlineContent = { Text("Wake target for mirroring", fontWeight = FontWeight.Medium) },
+                            supportingContent = { Text("Wake Android for capture and keep the target’s physical screen dark.") },
                             leadingContent = {
                                 SettingIcon(
                                     imageVector = Icons.Default.WbSunny,
@@ -673,36 +679,13 @@ fun SettingsContent(
 
                         SettingsDivider()
 
-                        // Auto-Unlock on Connect/Reconnect
-                        ListItem(
-                            headlineContent = { Text("Auto-Unlock on Connect", fontWeight = FontWeight.Medium) },
-                            supportingContent = { Text("Automatically unlock remote phone when connecting or reconnecting") },
-                            leadingContent = {
-                                SettingIcon(
-                                    imageVector = Icons.Default.LockOpen,
-                                    tint = MaterialTheme.colorScheme.secondary,
-                                    bg = MaterialTheme.colorScheme.secondaryContainer
-                                )
-                            },
-                            trailingContent = {
-                                Switch(
-                                    checked = uiState.autoUnlockOnConnect,
-                                    onCheckedChange = { viewModel.setAutoUnlockOnConnect(it) }
-                                )
-                            },
-                            modifier = Modifier.clickable { viewModel.setAutoUnlockOnConnect(!uiState.autoUnlockOnConnect) },
-                            colors = ListItemDefaults.colors(containerColor = Color.Transparent)
-                        )
-
-                        SettingsDivider()
-
                         // Remote Password / PIN
                         ListItem(
                             headlineContent = { Text("Global Password / PIN", fontWeight = FontWeight.Medium) },
                             supportingContent = {
                                 Text(
-                                    if (uiState.devicePassword.isNotEmpty()) "•••••••• (Password configured)"
-                                    else "Not configured (swipe/no password only)"
+                                    if (uiState.devicePassword.isNotEmpty()) "Configured for manual unlock"
+                                    else "Optional for the manual Unlock button"
                                 )
                             },
                             leadingContent = {
@@ -769,7 +752,9 @@ fun SettingsContent(
                         ListItem(
                             headlineContent = { Text("Check for Updates", fontWeight = FontWeight.Medium) },
                             supportingContent = {
-                                when (uiState.updateResult) {
+                                val active = otaTransfer
+                                if (active != null) OtaProgressContent(active.progress)
+                                else when (uiState.updateResult) {
                                     is dev.scrcpydroid.core.ota.UpdateCheckResult.Checking -> Text("Checking GitHub releases...")
                                     is dev.scrcpydroid.core.ota.UpdateCheckResult.Available -> {
                                         val info = (uiState.updateResult as dev.scrcpydroid.core.ota.UpdateCheckResult.Available).info
@@ -792,10 +777,13 @@ fun SettingsContent(
                                     CircularProgressIndicator(modifier = Modifier.size(24.dp), strokeWidth = 2.dp)
                                 } else {
                                     FilledTonalButton(
-                                        onClick = { viewModel.checkForUpdates() },
+                                        onClick = {
+                                            if (otaTransfer != null) showTransferDetails = true
+                                            else viewModel.checkForUpdates()
+                                        },
                                         shape = RoundedCornerShape(12.dp)
                                     ) {
-                                        Text("Check", fontWeight = FontWeight.SemiBold)
+                                        Text(if (otaTransfer != null) "Details" else "Check", fontWeight = FontWeight.SemiBold)
                                     }
                                 }
                             },
@@ -809,10 +797,16 @@ fun SettingsContent(
         }
 
         // OTA Update Dialog
-        if (uiState.updateResult is dev.scrcpydroid.core.ota.UpdateCheckResult.Available) {
-            val updateInfo = (uiState.updateResult as dev.scrcpydroid.core.ota.UpdateCheckResult.Available).info
+        val offered = (uiState.updateResult as? dev.scrcpydroid.core.ota.UpdateCheckResult.Available)?.info
+        val updateInfo = if (showTransferDetails || offered != null) otaTransfer?.release ?: offered else null
+        if (updateInfo != null) {
+            val progress = otaTransfer?.progress
+            val dismiss = {
+                showTransferDetails = false
+                viewModel.clearUpdateResult()
+            }
             AlertDialog(
-                onDismissRequest = { viewModel.clearUpdateResult() },
+                onDismissRequest = dismiss,
                 shape = RoundedCornerShape(28.dp),
                 containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
                 icon = {
@@ -831,7 +825,10 @@ fun SettingsContent(
                     )
                 },
                 text = {
-                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Column(
+                        modifier = Modifier.heightIn(max = 320.dp).verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
                         if (updateInfo.isPrerelease) {
                             Surface(
                                 shape = RoundedCornerShape(8.dp),
@@ -847,29 +844,21 @@ fun SettingsContent(
                             }
                         }
                         Text(updateInfo.releaseNotes)
-                        if (uiState.downloadProgress is dev.scrcpydroid.core.ota.DownloadProgress.Downloading) {
-                            val p = (uiState.downloadProgress as dev.scrcpydroid.core.ota.DownloadProgress.Downloading).progress
-                            LinearProgressIndicator(
-                                progress = { p },
-                                modifier = Modifier.fillMaxWidth()
-                            )
-                            Text("Downloading: ${(p * 100).toInt()}%", style = MaterialTheme.typography.bodySmall)
-                        }
+                        OtaProgressContent(progress)
                     }
                 },
                 confirmButton = {
-                    Button(
-                        onClick = { viewModel.downloadAndInstall(updateInfo.downloadUrl) },
-                        enabled = uiState.downloadProgress !is dev.scrcpydroid.core.ota.DownloadProgress.Downloading,
-                        shape = RoundedCornerShape(20.dp)
-                    ) {
-                        Text(if (updateInfo.isPrerelease) "Install Pre-release" else "Download & Install", fontWeight = FontWeight.Bold)
+                    otaActionLabel(progress)?.let { label ->
+                        Button(onClick = { viewModel.updateAction(updateInfo) }, shape = RoundedCornerShape(20.dp)) {
+                            Text(label, fontWeight = FontWeight.Bold)
+                        }
                     }
                 },
                 dismissButton = {
-                    TextButton(onClick = { viewModel.clearUpdateResult() }) {
-                        Text("Later")
+                    if (otaCanCancel(progress)) {
+                        TextButton(onClick = viewModel::cancelUpdate) { Text("Cancel download") }
                     }
+                    TextButton(onClick = dismiss) { Text("Close") }
                 }
             )
         }
@@ -887,7 +876,7 @@ fun SettingsContent(
                 text = {
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Text(
-                            "Enter the default PIN or password used to unlock devices without custom per-device credentials.",
+                            "Used only when you tap Unlock in the mirror controls, unless the device has its own PIN or password.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )

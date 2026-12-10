@@ -14,6 +14,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.compose.rememberNavController
 import dagger.hilt.android.AndroidEntryPoint
 import dev.scrcpydroid.data.SettingsRepository
+import dev.scrcpydroid.core.ota.OtaInstaller
 import dev.scrcpydroid.navigation.AppNavHost
 import dev.scrcpydroid.ui.theme.ScrcpyDroidTheme
 import javax.inject.Inject
@@ -24,7 +25,15 @@ class MainActivity : ComponentActivity() {
     @Inject
     lateinit var settingsRepository: SettingsRepository
 
+    @Inject
+    lateinit var otaInstaller: OtaInstaller
+
     private val notificationPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) {}
+
+    override fun onResume() {
+        super.onResume()
+        otaInstaller.refreshPermission()
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)

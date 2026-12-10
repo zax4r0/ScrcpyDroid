@@ -146,7 +146,7 @@ class MirrorViewModel @Inject constructor(
                                 isConnected = true,
                                 errorMessage = null,
                                 fps = scrcpyClient.getLastOptions()?.maxFps ?: it.fps,
-                                isDisplayPowerOn = scrcpyClient.getLastOptions()?.turnScreenOffOnConnect != true
+                                isDisplayPowerOn = scrcpyClient.getLastOptions()?.keepPhysicalDisplayOff != true
                             )
                         }
                         lastAttachedSurface?.takeIf { it.isValid }?.let {

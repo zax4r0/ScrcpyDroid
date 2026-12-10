@@ -126,21 +126,6 @@ class ScrcpyClient @Inject constructor(
                 android.util.Log.w(TAG, "Failed disabling accelerometer_rotation: ${e.message}")
             }
 
-            // Auto-wake & auto-unlock target device if enabled
-            if (options.autoUnlockOnConnect) {
-                unlockDevice(options.devicePassword)
-            } else if (options.autoWakeOnConnect) {
-                try {
-                    val lockState = getDeviceLockState()
-                    if (!lockState.isScreenAwake) {
-                        dadb.shell("input keyevent 224")
-                        android.util.Log.d(TAG, "Woke device screen on connect")
-                    }
-                } catch (e: Exception) {
-                    android.util.Log.w(TAG, "Failed autoWake on connect: ${e.message}")
-                }
-            }
-
             // 3. Push scrcpy-server.jar from assets
             context.assets.open("scrcpy-server.jar").use { inputStream ->
                 adbConnectionManager.pushFile(inputStream, serverPath)
@@ -151,6 +136,11 @@ class ScrcpyClient @Inject constructor(
 
             val socket = "localabstract:scrcpy_$sessionId"
             val serverCmd = "CLASSPATH=$serverPath app_process / com.genymobile.scrcpy.Server ${options.toServerArgs(sessionId)}"
+            if (options.autoWakeOnConnect) {
+                runInterruptible {
+                    dadb.shell("dumpsys power | grep 'mWakefulness=Awake$' >/dev/null || input keyevent KEYCODE_WAKEUP")
+                }
+            }
             serverStream = adbConnectionManager.executeShell(serverCmd)
 
             // 6. Connect video stream with retry while server initializes
@@ -193,19 +183,12 @@ class ScrcpyClient @Inject constructor(
                 controlStream = cStream
                 val writer = ControlMessageWriter(cStream.sink)
                 controlWriter = writer
+                if (options.keepPhysicalDisplayOff) {
+                    runInterruptible { writer.setDisplayPower(false) }
+                }
                 startControlReader(cStream.source)
                 android.util.Log.d(TAG, "Control stream opened and control reader started")
 
-                if (options.turnScreenOffOnConnect) {
-                    clientScope.launch {
-                        delay(400)
-                        try {
-                            if (controlWriter === writer) writer.setDisplayPower(false)
-                        } catch (e: Exception) {
-                            android.util.Log.w(TAG, "turnScreenOffOnConnect failed: ${e.message}")
-                        }
-                    }
-                }
             } else {
                 controlStream = null
                 controlWriter = null

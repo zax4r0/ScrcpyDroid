@@ -10,7 +10,7 @@ import dev.scrcpydroid.core.discovery.DeviceDiscoveryManager
 import dev.scrcpydroid.core.discovery.DiscoveredDevice
 import dev.scrcpydroid.core.discovery.nearbyDevices
 import dev.scrcpydroid.core.ota.AppReleaseInfo
-import dev.scrcpydroid.core.ota.DownloadProgress
+import dev.scrcpydroid.core.ota.OtaInstaller
 import dev.scrcpydroid.core.ota.OtaUpdateManager
 import dev.scrcpydroid.core.ota.UpdateCheckResult
 import dev.scrcpydroid.core.scrcpy.MirrorSession
@@ -32,7 +32,6 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import java.io.File
 import javax.inject.Inject
 
 sealed interface PairingStatus {
@@ -61,7 +60,7 @@ data class HomeUiState(
     val pairingStatus: PairingStatus = PairingStatus.Idle,
     // OTA Update
     val updateResult: UpdateCheckResult = UpdateCheckResult.Idle,
-    val downloadProgress: DownloadProgress? = null
+    val updateBannerDismissed: Boolean = false
 )
 
 sealed interface HomeNavigationEvent {
@@ -77,11 +76,13 @@ class HomeViewModel @Inject constructor(
     private val discoveryManager: DeviceDiscoveryManager,
     private val pairingManager: AdbPairingManager,
     private val usb: UsbAdbManager,
-    private val otaUpdateManager: OtaUpdateManager
+    private val otaUpdateManager: OtaUpdateManager,
+    private val otaInstaller: OtaInstaller
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(HomeUiState())
     val uiState: StateFlow<HomeUiState> = _uiState.asStateFlow()
+    val otaTransfer = otaInstaller.transfer
 
     private var connectionRequest: Job? = null
 
@@ -293,23 +294,12 @@ class HomeViewModel @Inject constructor(
         }
     }
 
-    fun startDownload(url: String) {
-        viewModelScope.launch {
-            otaUpdateManager.downloadApk(url).collect { progress ->
-                _uiState.update { it.copy(downloadProgress = progress) }
-                if (progress is DownloadProgress.Completed) {
-                    otaUpdateManager.installApk(progress.file)
-                }
-            }
-        }
-    }
+    fun updateAction(release: AppReleaseInfo) = otaInstaller.act(release)
 
-    fun installDownloadedFile(file: File) {
-        otaUpdateManager.installApk(file)
-    }
+    fun cancelUpdate() = otaInstaller.cancel()
 
     fun dismissUpdateBanner() {
-        _uiState.update { it.copy(updateResult = UpdateCheckResult.Idle) }
+        _uiState.update { it.copy(updateBannerDismissed = true) }
     }
 
     fun onRenameConnection(connection: DeviceConnection, newName: String) {

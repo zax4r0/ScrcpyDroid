@@ -28,7 +28,7 @@
 - 🎯 **Full Touch & Gesture Forwarding**: Low-latency multi-touch injection with automatic coordinate scaling for differing aspect ratios and resolutions.
 - 🔙 **Native Back Gesture Integration**: System back swipe gestures on the controller device are seamlessly injected as `KEYCODE_BACK` into the controlled device.
 - 🚫 **Local Status Bar Blocking**: Optional immersive mode protection (`systemGestureExclusionRects`) to prevent the controller's notification shade from dropping down during downward swipe gestures.
-- 🔄 **In-App OTA Updates**: Self-updater checking releases from GitHub and prompting seamless APK installation via `FileProvider`.
+- 🔄 **In-App OTA Updates**: Checks GitHub for releases, tracks downloads with Android’s download service, and verifies the APK before handing it to Android’s package installer.
 
 ---
 
