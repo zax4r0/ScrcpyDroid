@@ -1,3 +1,5 @@
+import java.util.Properties
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.android)
@@ -24,21 +26,63 @@ android {
     sourceSets.getByName("main").assets.srcDir(targetMonitorAssets)
 
     namespace = "dev.scrcpydroid"
-    compileSdk = 35
+    compileSdk = 36
 
     defaultConfig {
         applicationId = "dev.scrcpydroid"
         minSdk = 26
-        targetSdk = 35
-        versionCode = 26
-        versionName = "1.0.25"
+        targetSdk = 36
+        versionCode = 27
+        versionName = "1.1.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+    }
+
+    val keystorePropertiesFile = rootProject.file("keystore.properties")
+    val keystoreProperties = Properties().apply {
+        if (keystorePropertiesFile.exists()) {
+            keystorePropertiesFile.inputStream().use { load(it) }
+        }
+    }
+
+    val releaseStorePath = System.getenv("KEYSTORE_FILE")
+        ?: keystoreProperties.getProperty("storeFile")
+        ?: (project.findProperty("RELEASE_STORE_FILE") as String?)
+    val releaseStorePassword = System.getenv("KEYSTORE_PASSWORD")
+        ?: keystoreProperties.getProperty("storePassword")
+        ?: (project.findProperty("RELEASE_STORE_PASSWORD") as String?)
+    val releaseKeyAlias = System.getenv("KEY_ALIAS")
+        ?: keystoreProperties.getProperty("keyAlias")
+        ?: (project.findProperty("RELEASE_KEY_ALIAS") as String?)
+    val releaseKeyPassword = System.getenv("KEY_PASSWORD")
+        ?: keystoreProperties.getProperty("keyPassword")
+        ?: (project.findProperty("RELEASE_KEY_PASSWORD") as String?)
+        ?: releaseStorePassword
+    val hasReleaseSigning = !releaseStorePath.isNullOrBlank() &&
+        !releaseStorePassword.isNullOrBlank() &&
+        !releaseKeyAlias.isNullOrBlank() &&
+        file(releaseStorePath).exists()
+
+    signingConfigs {
+        if (hasReleaseSigning) {
+            create("release") {
+                storeFile = file(releaseStorePath!!)
+                storePassword = releaseStorePassword
+                keyAlias = releaseKeyAlias
+                keyPassword = releaseKeyPassword
+                enableV1Signing = true
+                enableV2Signing = true
+                enableV3Signing = true
+            }
+        }
     }
 
     buildTypes {
         release {
             isMinifyEnabled = false
+            if (hasReleaseSigning) {
+                signingConfig = signingConfigs.getByName("release")
+            }
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
@@ -51,13 +95,13 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
 
-    kotlinOptions {
-        jvmTarget = "17"
-    }
-
     buildFeatures {
         compose = true
         buildConfig = true
+    }
+
+    lint {
+        disable += "NullSafeMutableLiveData"
     }
 
     packaging {
@@ -76,6 +120,17 @@ android {
     }
 }
 
+kotlin {
+    jvmToolchain(17)
+    compilerOptions {
+        optIn.addAll(
+            "androidx.compose.material3.ExperimentalMaterial3ExpressiveApi",
+            "androidx.compose.material3.ExperimentalMaterial3Api",
+            "androidx.compose.foundation.layout.ExperimentalLayoutApi"
+        )
+    }
+}
+
 dependencies {
     // Kotlin & Coroutines
     implementation(libs.kotlinx.coroutines.core)
@@ -88,13 +143,15 @@ dependencies {
     implementation(libs.androidx.lifecycle.runtime.compose)
     implementation(libs.androidx.lifecycle.viewmodel.compose)
 
-    // Compose
+    // Compose & Material 3 Expressive
     implementation(platform(libs.androidx.compose.bom))
     implementation(libs.androidx.ui)
     implementation(libs.androidx.ui.graphics)
     implementation(libs.androidx.ui.tooling.preview)
+    implementation(libs.androidx.ui.text.google.fonts)
     implementation(libs.androidx.material3)
     implementation(libs.androidx.material.icons.extended)
+    implementation(libs.androidx.graphics.shapes)
 
     // Navigation
     implementation(libs.androidx.navigation.compose)

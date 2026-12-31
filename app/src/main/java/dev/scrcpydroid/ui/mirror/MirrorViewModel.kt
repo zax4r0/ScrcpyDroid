@@ -2,18 +2,14 @@ package dev.scrcpydroid.ui.mirror
 
 import android.os.SystemClock
 import android.util.Log
-import android.view.Surface
 import android.view.MotionEvent
+import android.view.Surface
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dev.scrcpydroid.core.clipboard.ClipboardSyncManager
 import dev.scrcpydroid.core.decoder.VideoDecoder
-import dev.scrcpydroid.core.relay.HostMediaRelayManager
-import dev.scrcpydroid.core.relay.RelayState
-import dev.scrcpydroid.core.relay.TargetCamSwapManager
-import dev.scrcpydroid.core.relay.TargetSwapStatus
 import dev.scrcpydroid.core.scrcpy.ControlMessageWriter
 import dev.scrcpydroid.core.scrcpy.DeviceInfo
 import dev.scrcpydroid.core.scrcpy.MirrorSession
@@ -58,8 +54,6 @@ class MirrorViewModel @Inject constructor(
     private val mirrorSession: MirrorSession,
     private val videoDecoder: VideoDecoder,
     private val clipboardSyncManager: ClipboardSyncManager,
-    private val hostMediaRelayManager: HostMediaRelayManager,
-    private val targetCamSwapManager: TargetCamSwapManager,
     savedStateHandle: SavedStateHandle
 ) : ViewModel() {
 
@@ -69,9 +63,6 @@ class MirrorViewModel @Inject constructor(
 
     private val _uiState = MutableStateFlow(MirrorUiState())
     val uiState: StateFlow<MirrorUiState> = _uiState.asStateFlow()
-
-    val relayState: StateFlow<RelayState> = hostMediaRelayManager.relayState
-    val targetSwapStatus: StateFlow<TargetSwapStatus> = targetCamSwapManager.status
 
     val host: String? = savedStateHandle.get<String>("host")?.takeIf { it.isNotBlank() }
     private val usbDeviceName: String? = savedStateHandle["usbDeviceName"]
@@ -187,10 +178,16 @@ class MirrorViewModel @Inject constructor(
         if ((host != null || usbDeviceName != null) && scrcpyClient.state.value is ScrcpyState.Disconnected) {
             autoConnect()
         } else {
-            // Already connected from HomeScreen
             val info = scrcpyClient.getDeviceInfo()
             if (info != null) {
-                _uiState.update { it.copy(deviceInfo = info, isConnected = true) }
+                _uiState.update {
+                    it.copy(
+                        deviceInfo = info,
+                        isConnected = true,
+                        fps = scrcpyClient.getLastOptions()?.maxFps ?: it.fps,
+                        isDisplayPowerOn = scrcpyClient.getLastOptions()?.keepPhysicalDisplayOff != true
+                    )
+                }
             }
         }
     }
@@ -427,102 +424,9 @@ class MirrorViewModel @Inject constructor(
         _uiState.update { it.copy(showControls = show) }
     }
 
-    fun unlockDevice() {
-        viewModelScope.launch(Dispatchers.IO) {
-            try {
-                scrcpyClient.unlockDevice()
-            } catch (e: Exception) {
-                Log.w(TAG, "Failed manual unlockDevice", e)
-                handleConnectionFailure(e)
-            }
-        }
-    }
-
     fun onAppResumed() {
         clipboardSyncManager.onResumeOrFocus()
         if (scrcpyClient.state.value is ScrcpyState.Connected) resetVideo()
-    }
-
-    fun toggleHostRelay() {
-        mirrorSession.toggleRelay()
-    }
-
-    fun switchRelayCamera() {
-        hostMediaRelayManager.switchCamera()
-    }
-
-    fun toggleRelayMicMute() {
-        hostMediaRelayManager.toggleMicMute()
-    }
-
-    fun setRelayPreviewSurface(surface: Surface?) {
-        hostMediaRelayManager.setPreviewSurface(surface)
-    }
-
-    fun pushRelayStreamUrlToTarget() {
-        val dadb = scrcpyClient.getDadb()
-        if (dadb != null) {
-            hostMediaRelayManager.pushStreamUrlToTargetDevice(dadb)
-        }
-    }
-
-    fun checkTargetSwapStatus() {
-        viewModelScope.launch {
-            val dadb = scrcpyClient.getDadb() ?: return@launch
-            targetCamSwapManager.checkTargetStatus(dadb)
-        }
-    }
-
-    fun autoConfigureTargetCameraSwap(onComplete: (Boolean, String) -> Unit) {
-        viewModelScope.launch {
-            val dadb = scrcpyClient.getDadb()
-            if (dadb == null) {
-                onComplete(false, "No active ADB connection to target")
-                return@launch
-            }
-            val url = relayState.value.lanRtspUrl
-            if (url == null) {
-                onComplete(false, "Start the relay on Wi-Fi first")
-                return@launch
-            }
-            val result = targetCamSwapManager.autoDeployAndConfigure(dadb, url)
-            if (result.isSuccess) {
-                hostMediaRelayManager.markTargetConfigured()
-                onComplete(true, "Target Camera Swap configured! All apps scoped.")
-            } else {
-                onComplete(false, result.exceptionOrNull()?.message ?: "Setup failed")
-            }
-        }
-    }
-
-    fun restartTargetApps(onComplete: (Boolean, String) -> Unit) {
-        viewModelScope.launch {
-            val dadb = scrcpyClient.getDadb() ?: run {
-                onComplete(false, "No active ADB connection")
-                return@launch
-            }
-            val result = targetCamSwapManager.restartTargetApps(dadb)
-            if (result.isSuccess) {
-                onComplete(true, "Scoped target apps restarted successfully")
-            } else {
-                onComplete(false, result.exceptionOrNull()?.message ?: "Failed restarting apps")
-            }
-        }
-    }
-
-    fun rebootTarget(soft: Boolean = true, onComplete: (Boolean, String) -> Unit) {
-        viewModelScope.launch {
-            val dadb = scrcpyClient.getDadb() ?: run {
-                onComplete(false, "No active ADB connection")
-                return@launch
-            }
-            val result = targetCamSwapManager.rebootTarget(dadb, soft)
-            if (result.isSuccess) {
-                onComplete(true, if (soft) "Soft rebooting target UI/Zygote..." else "Target phone is rebooting...")
-            } else {
-                onComplete(false, result.exceptionOrNull()?.message ?: "Failed to reboot target")
-            }
-        }
     }
 
     fun disconnect() {

@@ -9,5 +9,10 @@
 .cxx
 local.properties
 app/build
+target-monitor/build
+keystore.properties
+release.properties
+*.jks
+*.keystore
 *.apk
 *.aab

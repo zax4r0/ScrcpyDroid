@@ -17,12 +17,10 @@ data class ScrcpyOptions(
     val turnScreenOffOnConnect: Boolean = false,
     val autoWakeOnConnect: Boolean = true,
     val clipboardSync: Boolean = true,
-    val devicePassword: String = ""
 ) {
     companion object {
         const val SCRCPY_VERSION = "3.1"
         fun serverPath(sessionId: String) = "/data/local/tmp/scrcpydroid-server-3.1-$sessionId.jar"
-
     }
 
     val keepPhysicalDisplayOff: Boolean

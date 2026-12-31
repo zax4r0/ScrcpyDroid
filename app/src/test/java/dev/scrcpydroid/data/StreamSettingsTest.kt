@@ -16,7 +16,7 @@ class StreamSettingsTest {
         customSettings = DeviceSettings(
             useGlobalSettings = false, maxSize = 2560, videoBitRate = 16_000_000,
             maxFps = 90, videoCodec = "h265", audioEnabled = false,
-            devicePassword = "test-pin", stayAwake = false
+            stayAwake = false
         )
     )
 
@@ -28,7 +28,6 @@ class StreamSettingsTest {
 
         assertEquals(options, applyDeviceSettings(global, wifi?.customSettings))
         assertEquals(VideoCodec.H265, options.videoCodec)
-        assertEquals("test-pin", options.devicePassword)
         val args = options.toServerArgs().split(' ').toSet()
         assertTrue(
             args.containsAll(listOf(

@@ -8,7 +8,8 @@ import dev.scrcpydroid.core.adb.usb.UsbAdbManager
 import dev.scrcpydroid.core.adb.usb.UsbTarget
 import dev.scrcpydroid.core.discovery.DeviceDiscoveryManager
 import dev.scrcpydroid.core.discovery.DiscoveredDevice
-import dev.scrcpydroid.core.discovery.nearbyDevices
+import dev.scrcpydroid.core.discovery.SavedDeviceItem
+import dev.scrcpydroid.core.discovery.resolveDevicesOverview
 import dev.scrcpydroid.core.ota.AppReleaseInfo
 import dev.scrcpydroid.core.ota.OtaInstaller
 import dev.scrcpydroid.core.ota.OtaUpdateManager
@@ -42,25 +43,25 @@ sealed interface PairingStatus {
 }
 
 data class HomeUiState(
-    val ipAddress: String = "",
-    val port: String = "5555",
     val isConnecting: Boolean = false,
+    val connectingLabel: String? = null,
     val errorMessage: String? = null,
     val successMessage: String? = null,
-    val recentConnections: List<DeviceConnection> = emptyList(),
-    // Discovery
-    val discoveredDevices: List<DiscoveredDevice> = emptyList(),
+    // Unified devices state
+    val savedDevices: List<SavedDeviceItem> = emptyList(),
+    val unsavedNearby: List<DiscoveredDevice> = emptyList(),
+    val pairingServices: List<DiscoveredDevice> = emptyList(),
     val usbTargets: List<UsbTarget> = emptyList(),
     val isScanning: Boolean = false,
-    // Pairing dialog
-    val showPairingDialog: Boolean = false,
+    // Pairing sheet
+    val showPairingSheet: Boolean = false,
     val pairingHost: String = "",
     val pairingPort: String = "",
     val pairingCode: String = "",
     val pairingStatus: PairingStatus = PairingStatus.Idle,
     // OTA Update
     val updateResult: UpdateCheckResult = UpdateCheckResult.Idle,
-    val updateBannerDismissed: Boolean = false
+    val updateBannerDismissed: Boolean = false,
 )
 
 sealed interface HomeNavigationEvent {
@@ -77,7 +78,7 @@ class HomeViewModel @Inject constructor(
     private val pairingManager: AdbPairingManager,
     private val usb: UsbAdbManager,
     private val otaUpdateManager: OtaUpdateManager,
-    private val otaInstaller: OtaInstaller
+    private val otaInstaller: OtaInstaller,
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(HomeUiState())
@@ -90,14 +91,22 @@ class HomeViewModel @Inject constructor(
     val navigationEvent: SharedFlow<HomeNavigationEvent> = _navigationEvent.asSharedFlow()
 
     init {
-        // Collect recent connections
         viewModelScope.launch {
-            connectionRepository.getRecentConnections().collect { connections ->
-                _uiState.update { it.copy(recentConnections = connections) }
+            combine(
+                discoveryManager.discoveredDevices,
+                connectionRepository.getRecentConnections(),
+                ::resolveDevicesOverview
+            ).collect { overview ->
+                _uiState.update {
+                    it.copy(
+                        savedDevices = overview.savedDevices,
+                        unsavedNearby = overview.unsavedNearby,
+                        pairingServices = overview.pairingServices,
+                    )
+                }
             }
         }
 
-        // Collect ScrcpyClient state
         viewModelScope.launch {
             scrcpyClient.state.collect { state ->
                 when (state) {
@@ -108,22 +117,14 @@ class HomeViewModel @Inject constructor(
                     is ScrcpyState.Connected,
                     is ScrcpyState.Streaming,
                     is ScrcpyState.Disconnected -> {
-                        _uiState.update { it.copy(isConnecting = false) }
+                        _uiState.update { it.copy(isConnecting = false, connectingLabel = null) }
                     }
                     is ScrcpyState.Error -> {
-                        _uiState.update { it.copy(isConnecting = false, errorMessage = state.message) }
+                        _uiState.update {
+                            it.copy(isConnecting = false, connectingLabel = null, errorMessage = state.message)
+                        }
                     }
                 }
-            }
-        }
-
-        // Collect discovered devices from mDNS
-        viewModelScope.launch {
-            discoveryManager.discoveredDevices.combine(
-                connectionRepository.getRecentConnections(),
-                ::nearbyDevices
-            ).collect { devices ->
-                _uiState.update { it.copy(discoveredDevices = devices) }
             }
         }
 
@@ -134,13 +135,12 @@ class HomeViewModel @Inject constructor(
         }
 
         viewModelScope.launch {
-            usb.targets.collect { targets -> _uiState.update { it.copy(usbTargets = targets) } }
+            usb.targets.collect { targets ->
+                _uiState.update { it.copy(usbTargets = targets) }
+            }
         }
 
-        // Start mDNS discovery automatically
         discoveryManager.startDiscovery()
-
-        // Check for OTA update in background
         checkForUpdates()
     }
 
@@ -154,46 +154,139 @@ class HomeViewModel @Inject constructor(
         discoveryManager.stopDiscovery()
     }
 
-    fun onIpAddressChange(ip: String) {
-        _uiState.update { it.copy(ipAddress = ip, errorMessage = null) }
-    }
-
-    fun onPortChange(port: String) {
-        _uiState.update { it.copy(port = port, errorMessage = null) }
-    }
-
-    fun onSelectDiscoveredDevice(device: DiscoveredDevice) {
-        if (device.isPairing) {
-            openPairingDialog(device.host, device.port.toString())
-        } else {
+    fun onConnectSaved(item: SavedDeviceItem) {
+        if (!item.hasActiveEndpoint) {
             _uiState.update {
-                it.copy(
-                    ipAddress = device.host,
-                    port = device.port.toString(),
-                    errorMessage = null
-                )
+                it.copy(errorMessage = "${item.connection.displayName} has no wireless endpoint yet. Connect over USB or edit its IP in Manage.")
             }
-            onConnect(device.host, device.port.toString())
+            return
+        }
+        val host = item.activeHost
+        val port = item.activePort
+        connectAndNavigate(
+            label = item.connection.displayName,
+            event = HomeNavigationEvent.NavigateToMirror(host, port),
+        ) {
+            mirrorSession.openSaved(item.connection, item.liveWireless)
         }
     }
 
-    fun openPairingDialog(defaultHost: String = "", defaultPort: String = "") {
-        val pairingDev = _uiState.value.discoveredDevices.firstOrNull { it.isPairing }
-        val host = defaultHost.ifEmpty { pairingDev?.host ?: _uiState.value.ipAddress }
-        val port = defaultPort.ifEmpty { pairingDev?.port?.toString() ?: "" }
+    fun onConnectDiscovered(device: DiscoveredDevice) {
+        if (device.isPairing) {
+            openPairingSheet(device.host, device.port.toString())
+            return
+        }
+        connectAndNavigate(
+            label = device.name,
+            event = HomeNavigationEvent.NavigateToMirror(device.host, device.port),
+        ) {
+            mirrorSession.open(device.host, device.port)
+        }
+    }
+
+    fun onConnectDirect(host: String, portText: String, nickname: String = "") {
+        val trimmedHost = host.trim()
+        val portInt = portText.trim().toIntOrNull()
+        if (trimmedHost.isBlank()) {
+            _uiState.update { it.copy(errorMessage = "Enter an IP address or hostname") }
+            return
+        }
+        if (portInt == null || portInt !in 1..65535) {
+            _uiState.update { it.copy(errorMessage = "Port must be between 1 and 65535") }
+            return
+        }
+
+        viewModelScope.launch {
+            if (nickname.isNotBlank()) {
+                connectionRepository.saveManualConnection(
+                    host = trimmedHost,
+                    port = portInt,
+                    customName = nickname,
+                )
+            }
+            connectAndNavigate(
+                label = nickname.ifBlank { "$trimmedHost:$portInt" },
+                event = HomeNavigationEvent.NavigateToMirror(trimmedHost, portInt),
+            ) {
+                mirrorSession.open(trimmedHost, portInt)
+            }
+        }
+    }
+
+    fun onSaveDirectDevice(host: String, portText: String, nickname: String) {
+        val trimmedHost = host.trim()
+        val portInt = portText.trim().toIntOrNull()
+        if (trimmedHost.isBlank()) {
+            _uiState.update { it.copy(errorMessage = "Enter an IP address or hostname") }
+            return
+        }
+        if (portInt == null || portInt !in 1..65535) {
+            _uiState.update { it.copy(errorMessage = "Port must be between 1 and 65535") }
+            return
+        }
+        viewModelScope.launch {
+            connectionRepository.saveManualConnection(
+                host = trimmedHost,
+                port = portInt,
+                customName = nickname,
+            )
+            _uiState.update {
+                it.copy(successMessage = "Saved ${nickname.ifBlank { "$trimmedHost:$portInt" }}")
+            }
+        }
+    }
+
+    fun onConnectUsb(target: UsbTarget) {
+        connectAndNavigate(
+            label = target.label,
+            event = HomeNavigationEvent.NavigateToMirror("", 0, target.deviceName),
+        ) {
+            mirrorSession.openUsb(target.deviceName)
+        }
+    }
+
+    private fun connectAndNavigate(
+        label: String,
+        event: HomeNavigationEvent.NavigateToMirror,
+        connect: suspend () -> Unit,
+    ) {
+        if (connectionRequest?.isActive == true) return
+        connectionRequest = viewModelScope.launch {
+            _uiState.update { it.copy(isConnecting = true, connectingLabel = label, errorMessage = null) }
+            try {
+                connect()
+                _navigationEvent.emit(event)
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                _uiState.update {
+                    it.copy(
+                        isConnecting = false,
+                        connectingLabel = null,
+                        errorMessage = error.message ?: "Connection failed",
+                    )
+                }
+            }
+        }
+    }
+
+    fun openPairingSheet(defaultHost: String = "", defaultPort: String = "") {
+        val pairingDev = _uiState.value.pairingServices.firstOrNull()
+        val host = defaultHost.ifEmpty { pairingDev?.host.orEmpty() }
+        val port = defaultPort.ifEmpty { pairingDev?.port?.toString().orEmpty() }
         _uiState.update {
             it.copy(
-                showPairingDialog = true,
+                showPairingSheet = true,
                 pairingHost = host,
                 pairingPort = port,
                 pairingCode = "",
-                pairingStatus = PairingStatus.Idle
+                pairingStatus = PairingStatus.Idle,
             )
         }
     }
 
-    fun closePairingDialog() {
-        _uiState.update { it.copy(showPairingDialog = false) }
+    fun closePairingSheet() {
+        _uiState.update { it.copy(showPairingSheet = false) }
     }
 
     fun onPairingHostChange(host: String) {
@@ -205,7 +298,7 @@ class HomeViewModel @Inject constructor(
     }
 
     fun onPairingCodeChange(code: String) {
-        _uiState.update { it.copy(pairingCode = code) }
+        _uiState.update { it.copy(pairingCode = code.filter { ch -> ch.isDigit() }.take(6)) }
     }
 
     fun executePairing() {
@@ -213,9 +306,9 @@ class HomeViewModel @Inject constructor(
         val port = _uiState.value.pairingPort.trim().toIntOrNull()
         val code = _uiState.value.pairingCode.trim()
 
-        if (host.isBlank() || port == null || code.length < 6) {
+        if (host.isBlank() || port == null || port !in 1..65535 || code.length < 6) {
             _uiState.update {
-                it.copy(pairingStatus = PairingStatus.Error("Please enter host, valid port, and 6-digit code"))
+                it.copy(pairingStatus = PairingStatus.Error("Enter IP address, valid pairing port, and 6-digit code."))
             }
             return
         }
@@ -227,11 +320,11 @@ class HomeViewModel @Inject constructor(
                 onSuccess = {
                     _uiState.update {
                         it.copy(
-                            pairingStatus = PairingStatus.Success("Pairing successful! You can now connect."),
-                            successMessage = "Device paired successfully! Connecting...",
-                            ipAddress = host
+                            pairingStatus = PairingStatus.Success("Paired successfully! You can now connect to this device."),
+                            successMessage = "Device paired successfully",
                         )
                     }
+                    startDiscovery()
                 },
                 onFailure = { error ->
                     _uiState.update {
@@ -242,45 +335,30 @@ class HomeViewModel @Inject constructor(
         }
     }
 
-    fun onConnect(host: String = _uiState.value.ipAddress, port: String = _uiState.value.port) {
-        val trimmedHost = host.trim()
-        val portInt = port.trim().toIntOrNull()
-
-        if (trimmedHost.isBlank()) {
-            _uiState.update { it.copy(errorMessage = "IP address cannot be empty") }
-            return
-        }
-
-        if (portInt == null || portInt !in 1..65535) {
-            _uiState.update { it.copy(errorMessage = "Port must be a valid number between 1 and 65535") }
-            return
-        }
-
-        connectAndNavigate(HomeNavigationEvent.NavigateToMirror(trimmedHost, portInt)) {
-            mirrorSession.open(trimmedHost, portInt)
-        }
-    }
-
-    fun onConnectUsb(target: UsbTarget) {
-        connectAndNavigate(HomeNavigationEvent.NavigateToMirror("", 0, target.deviceName)) {
-            mirrorSession.openUsb(target.deviceName)
+    fun onSaveDeviceEdits(
+        originalKey: String,
+        customName: String,
+        host: String,
+        portText: String,
+        settings: DeviceSettings,
+    ) {
+        val port = portText.trim().toIntOrNull() ?: 0
+        viewModelScope.launch {
+            connectionRepository.updateConnection(
+                originalKey = originalKey,
+                customName = customName,
+                host = host,
+                port = port,
+                customSettings = settings,
+            )
+            _uiState.update { it.copy(successMessage = "Device updated") }
         }
     }
 
-    private fun connectAndNavigate(event: HomeNavigationEvent.NavigateToMirror, connect: suspend () -> Unit) {
-        if (connectionRequest?.isActive == true) return
-        connectionRequest = viewModelScope.launch {
-            _uiState.update { it.copy(isConnecting = true, errorMessage = null) }
-            try {
-                connect()
-                _navigationEvent.emit(event)
-            } catch (error: CancellationException) {
-                throw error
-            } catch (error: Exception) {
-                _uiState.update {
-                    it.copy(isConnecting = false, errorMessage = error.message ?: "Connection failed")
-                }
-            }
+    fun onDeleteConnection(connection: DeviceConnection) {
+        viewModelScope.launch {
+            connectionRepository.removeConnection(connection)
+            _uiState.update { it.copy(successMessage = "Removed ${connection.displayName}") }
         }
     }
 
@@ -300,24 +378,6 @@ class HomeViewModel @Inject constructor(
 
     fun dismissUpdateBanner() {
         _uiState.update { it.copy(updateBannerDismissed = true) }
-    }
-
-    fun onRenameConnection(connection: DeviceConnection, newName: String) {
-        viewModelScope.launch {
-            connectionRepository.renameConnection(connection.uniqueKey, newName)
-        }
-    }
-
-    fun onUpdateDeviceSettings(connection: DeviceConnection, settings: DeviceSettings) {
-        viewModelScope.launch {
-            connectionRepository.updateDeviceSettings(connection.uniqueKey, settings)
-        }
-    }
-
-    fun onDeleteConnection(connection: DeviceConnection) {
-        viewModelScope.launch {
-            connectionRepository.removeConnection(connection)
-        }
     }
 
     fun clearError() {

@@ -29,20 +29,20 @@ data class SettingsUiState(
     val turnScreenOffOnConnect: Boolean = false,
     val autoWakeOnConnect: Boolean = true,
     val clipboardSync: Boolean = true,
-    val devicePassword: String = "",
     val dynamicColor: Boolean = true,
     val darkThemeMode: String = "system",
+    val amoledBlack: Boolean = false,
     val otaRepo: String = "zax4r0/ScrcpyDroid",
     val includePrereleases: Boolean = false,
-    val appVersion: String = "1.0.0",
-    val updateResult: UpdateCheckResult = UpdateCheckResult.Idle
+    val appVersion: String = "1.1.0",
+    val updateResult: UpdateCheckResult = UpdateCheckResult.Idle,
 )
 
 @HiltViewModel
 class SettingsViewModel @Inject constructor(
     private val settingsRepository: SettingsRepository,
     private val otaUpdateManager: OtaUpdateManager,
-    private val otaInstaller: OtaInstaller
+    private val otaInstaller: OtaInstaller,
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(SettingsUiState())
@@ -69,7 +69,6 @@ class SettingsViewModel @Inject constructor(
                         turnScreenOffOnConnect = options.turnScreenOffOnConnect,
                         autoWakeOnConnect = options.autoWakeOnConnect,
                         clipboardSync = options.clipboardSync,
-                        devicePassword = options.devicePassword
                     )
                 }
             }
@@ -94,6 +93,12 @@ class SettingsViewModel @Inject constructor(
         }
 
         viewModelScope.launch {
+            settingsRepository.isAmoledBlack().collect { amoled ->
+                _uiState.update { it.copy(amoledBlack = amoled) }
+            }
+        }
+
+        viewModelScope.launch {
             settingsRepository.getOtaIncludePrerelease().collect { include ->
                 _uiState.update { it.copy(includePrereleases = include) }
             }
@@ -101,105 +106,63 @@ class SettingsViewModel @Inject constructor(
     }
 
     fun setMaxSize(size: Int) {
-        viewModelScope.launch {
-            settingsRepository.updateMaxSize(size)
-        }
+        viewModelScope.launch { settingsRepository.updateMaxSize(size) }
     }
 
     fun setVideoBitRate(bitRate: Int) {
-        viewModelScope.launch {
-            settingsRepository.updateVideoBitRate(bitRate)
-        }
+        viewModelScope.launch { settingsRepository.updateVideoBitRate(bitRate) }
     }
 
     fun setMaxFps(fps: Int) {
-        viewModelScope.launch {
-            settingsRepository.updateMaxFps(fps)
-        }
+        viewModelScope.launch { settingsRepository.updateMaxFps(fps) }
     }
 
     fun setVideoCodec(codec: String) {
-        viewModelScope.launch {
-            settingsRepository.updateVideoCodec(codec)
-        }
+        viewModelScope.launch { settingsRepository.updateVideoCodec(codec) }
     }
 
     fun setStayAwake(stayAwake: Boolean) {
-        viewModelScope.launch {
-            settingsRepository.updateStayAwake(stayAwake)
-        }
+        viewModelScope.launch { settingsRepository.updateStayAwake(stayAwake) }
     }
 
     fun setShowTouches(showTouches: Boolean) {
-        viewModelScope.launch {
-            settingsRepository.updateShowTouches(showTouches)
-        }
+        viewModelScope.launch { settingsRepository.updateShowTouches(showTouches) }
     }
 
     fun setAudioEnabled(enabled: Boolean) {
-        viewModelScope.launch {
-            settingsRepository.updateAudioEnabled(enabled)
-        }
-    }
-
-    fun setAudioDup(dup: Boolean) {
-        viewModelScope.launch {
-            settingsRepository.updateAudioDup(dup)
-        }
+        viewModelScope.launch { settingsRepository.updateAudioEnabled(enabled) }
     }
 
     fun setDndOnDisconnect(dnd: Boolean) {
-        viewModelScope.launch {
-            settingsRepository.updateDndOnDisconnect(dnd)
-        }
+        viewModelScope.launch { settingsRepository.updateDndOnDisconnect(dnd) }
     }
 
     fun setLockOnDisconnect(lock: Boolean) {
-        viewModelScope.launch {
-            settingsRepository.updateLockOnDisconnect(lock)
-        }
+        viewModelScope.launch { settingsRepository.updateLockOnDisconnect(lock) }
     }
 
     fun setTurnScreenOffOnConnect(turnOff: Boolean) {
-        viewModelScope.launch {
-            settingsRepository.updateTurnScreenOffOnConnect(turnOff)
-        }
+        viewModelScope.launch { settingsRepository.updateTurnScreenOffOnConnect(turnOff) }
     }
 
     fun setAutoWakeOnConnect(wake: Boolean) {
-        viewModelScope.launch {
-            settingsRepository.updateAutoWakeOnConnect(wake)
-        }
+        viewModelScope.launch { settingsRepository.updateAutoWakeOnConnect(wake) }
     }
 
     fun setClipboardSync(sync: Boolean) {
-        viewModelScope.launch {
-            settingsRepository.updateClipboardSync(sync)
-        }
-    }
-
-    fun setDevicePassword(password: String) {
-        viewModelScope.launch {
-            settingsRepository.updateDevicePassword(password)
-        }
+        viewModelScope.launch { settingsRepository.updateClipboardSync(sync) }
     }
 
     fun setDynamicColor(enabled: Boolean) {
-        viewModelScope.launch {
-            settingsRepository.updateDynamicColor(enabled)
-        }
+        viewModelScope.launch { settingsRepository.updateDynamicColor(enabled) }
     }
 
     fun setDarkThemeMode(mode: String) {
-        viewModelScope.launch {
-            settingsRepository.updateDarkThemeMode(mode)
-        }
+        viewModelScope.launch { settingsRepository.updateDarkThemeMode(mode) }
     }
 
-    fun setOtaRepo(repo: String) {
-        viewModelScope.launch {
-            settingsRepository.updateOtaRepo(repo)
-        }
+    fun setAmoledBlack(enabled: Boolean) {
+        viewModelScope.launch { settingsRepository.updateAmoledBlack(enabled) }
     }
 
     fun setIncludePrereleases(enabled: Boolean) {

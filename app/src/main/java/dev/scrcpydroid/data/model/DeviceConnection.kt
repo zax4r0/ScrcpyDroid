@@ -10,9 +10,8 @@ data class DeviceSettings(
     val maxFps: Int? = null,
     val videoCodec: String? = null, // "h264" or "h265"
     val audioEnabled: Boolean? = null,
-    val devicePassword: String? = null,
     val turnScreenOffOnConnect: Boolean? = null,
-    val stayAwake: Boolean? = null
+    val stayAwake: Boolean? = null,
 )
 
 @Serializable
@@ -25,11 +24,25 @@ data class DeviceConnection(
     val lastConnected: Long = System.currentTimeMillis(),
     val customSettings: DeviceSettings? = null,
     val discoveryId: String = "",
-    val adbSerial: String = ""
+    val adbSerial: String = "",
 ) {
+    val hasNetworkEndpoint: Boolean
+        get() = host.isNotBlank() && port in 1..65535
+
     val uniqueKey: String
-        get() = id.ifBlank { "${host}:${port}" }
+        get() = id.ifBlank {
+            adbSerial.ifBlank {
+                discoveryId.ifBlank { "$host:$port" }
+            }
+        }
 
     val displayName: String
-        get() = customName.ifBlank { deviceName.ifBlank { "$host:$port" } }
+        get() = customName.ifBlank {
+            deviceName.ifBlank {
+                if (hasNetworkEndpoint) "$host:$port" else adbSerial.ifBlank { "Android device" }
+            }
+        }
+
+    val endpointLabel: String
+        get() = if (hasNetworkEndpoint) "$host:$port" else "USB device"
 }

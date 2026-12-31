@@ -29,7 +29,9 @@ data class AppReleaseInfo(
     val isNewer: Boolean,
     val isPrerelease: Boolean = false,
     val sizeBytes: Long? = null,
-    val sha256: String? = null
+    val sha256: String? = null,
+    val releaseTitle: String = "",
+    val htmlUrl: String = "",
 )
 
 sealed interface UpdateCheckResult {
@@ -64,7 +66,10 @@ class OtaUpdateManager @Inject constructor(
 
     private val json = Json { ignoreUnknownKeys = true }
 
-    suspend fun checkForUpdates(repoOrUrl: String? = null, includePrereleases: Boolean = false): UpdateCheckResult = withContext(Dispatchers.IO) {
+    suspend fun checkForUpdates(
+        repoOrUrl: String? = null,
+        includePrereleases: Boolean = false,
+    ): UpdateCheckResult = withContext(Dispatchers.IO) {
         try {
             val repo = repoOrUrl?.takeIf { it.isNotBlank() } ?: DEFAULT_REPO
             val usePublicReleasePage = repo.equals(DEFAULT_REPO, ignoreCase = true)
@@ -78,7 +83,7 @@ class OtaUpdateManager @Inject constructor(
 
             val endpoint = when {
                 repo.startsWith("http://") || repo.startsWith("https://") -> repo
-                includePrereleases -> "https://api.github.com/repos/$repo/releases"
+                includePrereleases -> "https://api.github.com/repos/$repo/releases?per_page=15"
                 else -> "https://api.github.com/repos/$repo/releases/latest"
             }
             val connection = (URL(endpoint).openConnection() as HttpURLConnection).apply {
@@ -107,18 +112,21 @@ class OtaUpdateManager @Inject constructor(
 
             val targetRelease = if (parsedJson is kotlinx.serialization.json.JsonArray) {
                 parsedJson.mapNotNull { it.jsonObject }.firstOrNull { releaseObj ->
+                    val isDraft = releaseObj["draft"]?.jsonPrimitive?.booleanOrNull == true
                     val hasApk = releaseObj["assets"]?.jsonArray?.any {
                         it.jsonObject["name"]?.jsonPrimitive?.content?.endsWith(".apk", ignoreCase = true) == true
                     } ?: false
-                    hasApk
+                    !isDraft && hasApk
                 } ?: return@withContext UpdateCheckResult.UpToDate(currentVersion)
             } else {
                 parsedJson.jsonObject
             }
 
-            val tagName = targetRelease["tag_name"]?.jsonPrimitive?.content ?: "1.0.0"
+            val tagName = targetRelease["tag_name"]?.jsonPrimitive?.content ?: currentVersion
             val cleanVersion = tagName.trimStart('v', 'V')
+            val releaseTitle = targetRelease["name"]?.jsonPrimitive?.content?.trim().orEmpty()
             val bodyNotes = targetRelease["body"]?.jsonPrimitive?.content ?: "Bug fixes and improvements"
+            val htmlUrl = targetRelease["html_url"]?.jsonPrimitive?.content.orEmpty()
             val isPrerelease = targetRelease["prerelease"]?.jsonPrimitive?.booleanOrNull ?: false
 
             val apks = targetRelease["assets"]?.jsonArray.orEmpty().map { it.jsonObject }.filter {
@@ -139,7 +147,9 @@ class OtaUpdateManager @Inject constructor(
                 isNewer = isNewer,
                 isPrerelease = isPrerelease,
                 sizeBytes = asset?.get("size")?.jsonPrimitive?.longOrNull?.takeIf { it > 0 },
-                sha256 = sha256
+                sha256 = sha256,
+                releaseTitle = releaseTitle,
+                htmlUrl = htmlUrl,
             )
 
             if (isNewer && finalUrl.isNotBlank()) {
@@ -178,27 +188,55 @@ class OtaUpdateManager @Inject constructor(
                 versionName = version,
                 releaseNotes = "GitHub release notes are temporarily unavailable.",
                 downloadUrl = "https://github.com/$DEFAULT_REPO/releases/download/v$version/ScrcpyDroid-v$version.apk",
-                isNewer = true
+                isNewer = true,
+                htmlUrl = "https://github.com/$DEFAULT_REPO/releases/tag/v$version",
             )
         )
     }
+}
 
-    private fun isVersionNewer(remote: String, current: String): Boolean {
-        try {
-            val remoteParts = remote.split('.', '-').mapNotNull { it.toIntOrNull() }
-            val currentParts = current.split('.', '-').mapNotNull { it.toIntOrNull() }
+/**
+ * SemVer-compliant version comparison supporting pre-release suffixes (e.g. "1.1.0" > "1.1.0-beta.2" > "1.1.0-beta.1").
+ */
+internal fun isVersionNewer(remote: String, current: String): Boolean {
+    val remoteClean = remote.trim().trimStart('v', 'V')
+    val currentClean = current.trim().trimStart('v', 'V')
+    if (remoteClean.isBlank() || remoteClean == currentClean) return false
 
-            val maxLen = maxOf(remoteParts.size, currentParts.size)
-            for (i in 0 until maxLen) {
-                val r = remoteParts.getOrElse(i) { 0 }
-                val c = currentParts.getOrElse(i) { 0 }
-                if (r > c) return true
-                if (r < c) return false
-            }
-        } catch (_: Exception) {}
-        return false
+    val remoteSplit = remoteClean.split("-", limit = 2)
+    val currentSplit = currentClean.split("-", limit = 2)
+
+    val remoteBase = remoteSplit[0].split(".").map { it.toIntOrNull() ?: 0 }
+    val currentBase = currentSplit[0].split(".").map { it.toIntOrNull() ?: 0 }
+
+    val maxBase = maxOf(remoteBase.size, currentBase.size)
+    for (i in 0 until maxBase) {
+        val r = remoteBase.getOrElse(i) { 0 }
+        val c = currentBase.getOrElse(i) { 0 }
+        if (r > c) return true
+        if (r < c) return false
     }
 
+    val remotePre = remoteSplit.getOrNull(1)
+    val currentPre = currentSplit.getOrNull(1)
+
+    // Stable release is newer than a pre-release of the same version
+    if (currentPre != null && remotePre == null) return true
+    if (currentPre == null && remotePre != null) return false
+
+    if (currentPre != null && remotePre != null) {
+        val remoteNums = Regex("""\d+""").findAll(remotePre).mapNotNull { it.value.toIntOrNull() }.toList()
+        val currentNums = Regex("""\d+""").findAll(currentPre).mapNotNull { it.value.toIntOrNull() }.toList()
+        val maxPre = maxOf(remoteNums.size, currentNums.size)
+        for (i in 0 until maxPre) {
+            val r = remoteNums.getOrElse(i) { 0 }
+            val c = currentNums.getOrElse(i) { 0 }
+            if (r > c) return true
+            if (r < c) return false
+        }
+        return remotePre > currentPre
+    }
+    return false
 }
 
 internal fun stableVersionFromRedirect(latest: URL, location: String?, repo: String): String? {

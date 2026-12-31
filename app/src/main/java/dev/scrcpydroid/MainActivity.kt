@@ -13,8 +13,8 @@ import androidx.compose.runtime.getValue
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.compose.rememberNavController
 import dagger.hilt.android.AndroidEntryPoint
-import dev.scrcpydroid.data.SettingsRepository
 import dev.scrcpydroid.core.ota.OtaInstaller
+import dev.scrcpydroid.data.SettingsRepository
 import dev.scrcpydroid.navigation.AppNavHost
 import dev.scrcpydroid.ui.theme.ScrcpyDroidTheme
 import javax.inject.Inject
@@ -52,6 +52,7 @@ class MainActivity : ComponentActivity() {
         setContent {
             val isDynamicColor by settingsRepository.isDynamicColor().collectAsStateWithLifecycle(initialValue = true)
             val themeMode by settingsRepository.getDarkThemeMode().collectAsStateWithLifecycle(initialValue = "system")
+            val amoledBlack by settingsRepository.isAmoledBlack().collectAsStateWithLifecycle(initialValue = false)
             val darkTheme = when (themeMode) {
                 "dark" -> true
                 "light" -> false
@@ -60,7 +61,8 @@ class MainActivity : ComponentActivity() {
 
             ScrcpyDroidTheme(
                 darkTheme = darkTheme,
-                dynamicColor = isDynamicColor
+                dynamicColor = isDynamicColor,
+                amoledBlack = amoledBlack,
             ) {
                 val navController = rememberNavController()
                 AppNavHost(navController = navController)

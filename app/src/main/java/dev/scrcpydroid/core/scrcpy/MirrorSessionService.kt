@@ -14,7 +14,6 @@ import androidx.core.app.ServiceCompat
 import dagger.hilt.android.AndroidEntryPoint
 import dev.scrcpydroid.MainActivity
 import dev.scrcpydroid.R
-import dev.scrcpydroid.core.relay.HostMediaRelayManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -26,7 +25,6 @@ import javax.inject.Inject
 class MirrorSessionService : Service() {
     @Inject lateinit var session: MirrorSession
 
-    @Inject lateinit var relay: HostMediaRelayManager
     private val scope = CoroutineScope(Dispatchers.Main.immediate + SupervisorJob())
     private var endpoint: String? = null
 
@@ -46,29 +44,16 @@ class MirrorSessionService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_STOP -> session.stop()
-            ACTION_TOGGLE_RELAY -> {
-                if (relay.relayState.value.isStreaming) {
-                    relay.stopRelay()
-                    publishForeground(withRelay = false)
-                } else {
-                    try {
-                        publishForeground(withRelay = true)
-                        relay.startRelay()
-                    } catch (error: SecurityException) {
-                        relay.reportError("Open ScrcpyDroid and grant camera and microphone access to start the relay")
-                    }
-                }
-            }
-            else -> publishForeground(withRelay = relay.relayState.value.isStreaming)
+            else -> publishForeground()
         }
         return START_NOT_STICKY
     }
 
-    private fun publishForeground(withRelay: Boolean) {
-        var type = 0
-        if (Build.VERSION.SDK_INT >= 29) type = ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
-        if (withRelay && Build.VERSION.SDK_INT >= 30) {
-            type = type or ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+    private fun publishForeground() {
+        val type = if (Build.VERSION.SDK_INT >= 29) {
+            ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
+        } else {
+            0
         }
         ServiceCompat.startForeground(this, 42, notification(endpoint), type)
     }
@@ -100,7 +85,6 @@ class MirrorSessionService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     companion object {
-        const val ACTION_TOGGLE_RELAY = "dev.scrcpydroid.TOGGLE_RELAY"
         private const val CHANNEL = "mirror_session"
         private const val ACTION_STOP = "dev.scrcpydroid.STOP_MIRROR_SESSION"
     }

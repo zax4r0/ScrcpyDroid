@@ -1,94 +1,99 @@
 package dev.scrcpydroid.ui.theme
 
 import androidx.compose.material3.Typography
+import androidx.compose.runtime.Immutable
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.TextUnit
+import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 
-val Typography = Typography(
-    headlineLarge = TextStyle(
-        fontFamily = FontFamily.Default,
-        fontWeight = FontWeight.SemiBold,
-        fontSize = 32.sp,
-        lineHeight = 40.sp,
-        letterSpacing = (-0.25).sp
-    ),
-    headlineMedium = TextStyle(
-        fontFamily = FontFamily.Default,
-        fontWeight = FontWeight.SemiBold,
-        fontSize = 28.sp,
-        lineHeight = 36.sp,
-        letterSpacing = 0.sp
-    ),
-    headlineSmall = TextStyle(
-        fontFamily = FontFamily.Default,
-        fontWeight = FontWeight.Normal,
-        fontSize = 24.sp,
-        lineHeight = 32.sp,
-        letterSpacing = 0.sp
-    ),
-    titleLarge = TextStyle(
-        fontFamily = FontFamily.Default,
-        fontWeight = FontWeight.SemiBold,
-        fontSize = 22.sp,
-        lineHeight = 28.sp,
-        letterSpacing = 0.sp
-    ),
-    titleMedium = TextStyle(
-        fontFamily = FontFamily.Default,
-        fontWeight = FontWeight.Medium,
-        fontSize = 16.sp,
-        lineHeight = 24.sp,
-        letterSpacing = 0.15.sp
-    ),
-    titleSmall = TextStyle(
-        fontFamily = FontFamily.Default,
-        fontWeight = FontWeight.Medium,
-        fontSize = 14.sp,
-        lineHeight = 20.sp,
-        letterSpacing = 0.1.sp
-    ),
-    bodyLarge = TextStyle(
-        fontFamily = FontFamily.Default,
-        fontWeight = FontWeight.Normal,
-        fontSize = 16.sp,
-        lineHeight = 24.sp,
-        letterSpacing = 0.5.sp
-    ),
-    bodyMedium = TextStyle(
-        fontFamily = FontFamily.Default,
-        fontWeight = FontWeight.Normal,
-        fontSize = 14.sp,
-        lineHeight = 20.sp,
-        letterSpacing = 0.25.sp
-    ),
-    bodySmall = TextStyle(
-        fontFamily = FontFamily.Default,
-        fontWeight = FontWeight.Normal,
-        fontSize = 12.sp,
-        lineHeight = 16.sp,
-        letterSpacing = 0.4.sp
-    ),
-    labelLarge = TextStyle(
-        fontFamily = FontFamily.Default,
-        fontWeight = FontWeight.Medium,
-        fontSize = 14.sp,
-        lineHeight = 20.sp,
-        letterSpacing = 0.1.sp
-    ),
-    labelMedium = TextStyle(
-        fontFamily = FontFamily.Default,
-        fontWeight = FontWeight.Medium,
-        fontSize = 12.sp,
-        lineHeight = 16.sp,
-        letterSpacing = 0.5.sp
-    ),
-    labelSmall = TextStyle(
-        fontFamily = FontFamily.Default,
-        fontWeight = FontWeight.Medium,
-        fontSize = 11.sp,
-        lineHeight = 16.sp,
-        letterSpacing = 0.5.sp
+/** Monospace and telemetry styles outside the standard Material type scale. */
+@Immutable
+data class ScrcpyDroidTextStyles(
+    /** Device serials, package IDs, and technical identifiers. */
+    val packageId: TextStyle,
+    /** General monospace readouts (versions, host:port, pairing codes, byte counts). */
+    val mono: TextStyle,
+    /** Prominent numeric metrics (bitrates, FPS readouts, progress percentages). */
+    val metric: TextStyle,
+)
+
+private fun TextStyle.sized(
+    family: FontFamily,
+    size: Int,
+    line: Int,
+    weight: Int,
+    tracking: TextUnit = 0.sp,
+): TextStyle = copy(
+    fontFamily = family,
+    fontSize = size.sp,
+    lineHeight = line.sp,
+    fontWeight = FontWeight(weight),
+    letterSpacing = tracking,
+)
+
+/**
+ * Material 3 Expressive Roboto Flex type scale with emphasized display, headline, title, and
+ * label roles.
+ */
+internal fun appTypography(ui: FontFamily): Typography {
+    val base = Typography()
+    return base.copy(
+        displayLarge = base.displayLarge.sized(ui, 57, 64, 400, (-0.25).sp),
+        displayMedium = base.displayMedium.sized(ui, 45, 52, 400),
+        displaySmall = base.displaySmall.sized(ui, 36, 44, 400),
+        headlineLarge = base.headlineLarge.sized(ui, 32, 40, 400),
+        headlineMedium = base.headlineMedium.sized(ui, 28, 36, 400),
+        headlineSmall = base.headlineSmall.sized(ui, 24, 32, 400),
+        titleLarge = base.titleLarge.sized(ui, 22, 28, 400),
+        titleMedium = base.titleMedium.sized(ui, 16, 22, 500, 0.15.sp),
+        titleSmall = base.titleSmall.sized(ui, 14, 20, 500, 0.1.sp),
+        bodyLarge = base.bodyLarge.sized(ui, 16, 22, 400, 0.15.sp),
+        bodyMedium = base.bodyMedium.sized(ui, 14, 20, 400, 0.25.sp),
+        bodySmall = base.bodySmall.sized(ui, 13, 18, 400, 0.4.sp),
+        labelLarge = base.labelLarge.sized(ui, 14, 20, 600, 0.1.sp),
+        labelMedium = base.labelMedium.sized(ui, 12, 16, 600, 0.5.sp),
+        labelSmall = base.labelSmall.sized(ui, 11, 16, 700, 0.5.sp),
+        displayLargeEmphasized = base.displayLargeEmphasized.sized(ui, 57, 64, 800, (-0.25).sp),
+        displayMediumEmphasized = base.displayMediumEmphasized.sized(ui, 48, 52, 850, (-1).sp),
+        displaySmallEmphasized = base.displaySmallEmphasized.sized(ui, 36, 44, 800, (-0.25).sp),
+        headlineLargeEmphasized = base.headlineLargeEmphasized.sized(ui, 32, 40, 700),
+        headlineMediumEmphasized = base.headlineMediumEmphasized.sized(ui, 28, 36, 700),
+        headlineSmallEmphasized = base.headlineSmallEmphasized.sized(ui, 26, 32, 700),
+        titleLargeEmphasized = base.titleLargeEmphasized.sized(ui, 22, 28, 800),
+        titleMediumEmphasized = base.titleMediumEmphasized.sized(ui, 18, 24, 750),
+        titleSmallEmphasized = base.titleSmallEmphasized.sized(ui, 15, 20, 700, 0.1.sp),
+        bodyLargeEmphasized = base.bodyLargeEmphasized.sized(ui, 16, 22, 600, 0.15.sp),
+        bodyMediumEmphasized = base.bodyMediumEmphasized.sized(ui, 14, 20, 600, 0.25.sp),
+        bodySmallEmphasized = base.bodySmallEmphasized.sized(ui, 13, 18, 600, 0.4.sp),
+        labelLargeEmphasized = base.labelLargeEmphasized.sized(ui, 15, 20, 700, 0.15.sp),
+        labelMediumEmphasized = base.labelMediumEmphasized.sized(ui, 12, 16, 700, 0.5.sp),
+        labelSmallEmphasized = base.labelSmallEmphasized.sized(ui, 11, 16, 700, 0.5.sp),
     )
+}
+
+internal fun appTextStyles(mono: FontFamily) = ScrcpyDroidTextStyles(
+    packageId = TextStyle(
+        fontFamily = mono,
+        fontSize = 11.5.sp,
+        lineHeight = 16.sp,
+        fontWeight = FontWeight.Normal,
+        letterSpacing = 0.em,
+    ),
+    mono = TextStyle(
+        fontFamily = mono,
+        fontSize = 13.sp,
+        lineHeight = 18.sp,
+        fontWeight = FontWeight.Medium,
+        letterSpacing = 0.em,
+    ),
+    metric = TextStyle(
+        fontFamily = mono,
+        fontSize = 15.sp,
+        lineHeight = 20.sp,
+        fontWeight = FontWeight.Bold,
+        letterSpacing = 0.em,
+    ),
 )

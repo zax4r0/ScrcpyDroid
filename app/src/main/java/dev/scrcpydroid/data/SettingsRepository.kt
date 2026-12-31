@@ -43,9 +43,9 @@ class SettingsRepository @Inject constructor(
         val TURN_SCREEN_OFF_ON_CONNECT = booleanPreferencesKey("turn_screen_off_on_connect")
         val AUTO_WAKE_ON_CONNECT = booleanPreferencesKey("auto_wake_on_connect")
         val CLIPBOARD_SYNC = booleanPreferencesKey("clipboard_sync")
-        val DEVICE_PASSWORD = stringPreferencesKey("device_password")
         val DYNAMIC_COLOR = booleanPreferencesKey("dynamic_color")
         val DARK_THEME_MODE = stringPreferencesKey("dark_theme_mode")
+        val AMOLED_BLACK = booleanPreferencesKey("amoled_black")
         val OTA_REPO = stringPreferencesKey("ota_repo")
         val OTA_INCLUDE_PRERELEASE = booleanPreferencesKey("ota_include_prerelease")
     }
@@ -72,7 +72,6 @@ class SettingsRepository @Inject constructor(
             val turnScreenOffOnConnect = preferences[Keys.TURN_SCREEN_OFF_ON_CONNECT] ?: false
             val autoWakeOnConnect = preferences[Keys.AUTO_WAKE_ON_CONNECT] ?: true
             val clipboardSync = preferences[Keys.CLIPBOARD_SYNC] ?: true
-            val devicePassword = preferences[Keys.DEVICE_PASSWORD] ?: ""
 
             val videoCodec = if (codecStr.equals("h265", ignoreCase = true)) {
                 VideoCodec.H265
@@ -97,7 +96,6 @@ class SettingsRepository @Inject constructor(
                 turnScreenOffOnConnect = turnScreenOffOnConnect,
                 autoWakeOnConnect = autoWakeOnConnect,
                 clipboardSync = clipboardSync,
-                devicePassword = devicePassword
             )
         }
 
@@ -122,7 +120,6 @@ class SettingsRepository @Inject constructor(
     suspend fun updateTurnScreenOffOnConnect(turnOff: Boolean) = updateOption(Keys.TURN_SCREEN_OFF_ON_CONNECT, turnOff)
     suspend fun updateAutoWakeOnConnect(wake: Boolean) = updateOption(Keys.AUTO_WAKE_ON_CONNECT, wake)
     suspend fun updateClipboardSync(sync: Boolean) = updateOption(Keys.CLIPBOARD_SYNC, sync)
-    suspend fun updateDevicePassword(password: String) = updateOption(Keys.DEVICE_PASSWORD, password)
 
     fun isDynamicColor(): Flow<Boolean> = context.settingsDataStore.data.map { preferences ->
         preferences[Keys.DYNAMIC_COLOR] ?: true
@@ -135,6 +132,12 @@ class SettingsRepository @Inject constructor(
     }
 
     suspend fun updateDarkThemeMode(mode: String) = updateOption(Keys.DARK_THEME_MODE, mode)
+
+    fun isAmoledBlack(): Flow<Boolean> = context.settingsDataStore.data.map { preferences ->
+        preferences[Keys.AMOLED_BLACK] ?: false
+    }
+
+    suspend fun updateAmoledBlack(enabled: Boolean) = updateOption(Keys.AMOLED_BLACK, enabled)
 
     suspend fun getOptionsForDevice(host: String, port: Int, deviceId: String, serial: String): ScrcpyOptions {
         val global = getOptions().first()
@@ -187,8 +190,7 @@ internal fun applyDeviceSettings(
         maxFps = dev.maxFps ?: global.maxFps,
         videoCodec = videoCodec,
         audioEnabled = dev.audioEnabled ?: global.audioEnabled,
-        devicePassword = dev.devicePassword ?: global.devicePassword,
         turnScreenOffOnConnect = dev.turnScreenOffOnConnect ?: global.turnScreenOffOnConnect,
-        stayAwake = dev.stayAwake ?: global.stayAwake
+        stayAwake = dev.stayAwake ?: global.stayAwake,
     )
 }

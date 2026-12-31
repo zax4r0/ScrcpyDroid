@@ -34,9 +34,6 @@ fun AppNavHost(
             HomeScreen(
                 onNavigateToMirror = { host, port, usbDeviceName ->
                     navController.navigate(MirrorRoute(host = host, port = port, usbDeviceName = usbDeviceName))
-                },
-                onNavigateToSettings = {
-                    navController.navigate(SettingsRoute)
                 }
             )
         }
