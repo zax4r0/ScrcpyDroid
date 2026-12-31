@@ -2,7 +2,6 @@ import java.util.Properties
 
 plugins {
     alias(libs.plugins.android.application)
-    alias(libs.plugins.kotlin.android)
     alias(libs.plugins.compose.compiler)
     alias(libs.plugins.hilt)
     alias(libs.plugins.ksp)
@@ -23,10 +22,10 @@ tasks.named("preBuild") {
 }
 
 android {
-    sourceSets.getByName("main").assets.srcDir(targetMonitorAssets)
+    sourceSets.getByName("main").assets.srcDir(targetMonitorAssets.get().asFile)
 
     namespace = "dev.scrcpydroid"
-    compileSdk = 36
+    compileSdk = 37
 
     defaultConfig {
         applicationId = "dev.scrcpydroid"
@@ -142,6 +141,7 @@ dependencies {
     implementation(libs.androidx.activity.compose)
     implementation(libs.androidx.lifecycle.runtime.compose)
     implementation(libs.androidx.lifecycle.viewmodel.compose)
+    implementation("dev.zax4r0.suite:suite-ipc:1.0.0")
 
     // Compose & Material 3 Expressive
     implementation(platform(libs.androidx.compose.bom))

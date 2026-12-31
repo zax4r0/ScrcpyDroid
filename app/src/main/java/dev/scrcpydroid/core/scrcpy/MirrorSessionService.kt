@@ -14,10 +14,15 @@ import androidx.core.app.ServiceCompat
 import dagger.hilt.android.AndroidEntryPoint
 import dev.scrcpydroid.MainActivity
 import dev.scrcpydroid.R
+import dev.zax4r0.suite.ipc.SuiteBroadcaster
+import dev.zax4r0.suite.ipc.SuiteContract
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import javax.inject.Inject
 
@@ -27,6 +32,7 @@ class MirrorSessionService : Service() {
 
     private val scope = CoroutineScope(Dispatchers.Main.immediate + SupervisorJob())
     private var endpoint: String? = null
+    private var holdRenewJob: Job? = null
 
     override fun onCreate() {
         super.onCreate()
@@ -43,7 +49,10 @@ class MirrorSessionService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
-            ACTION_STOP -> session.stop()
+            ACTION_STOP -> {
+                stopSuiteHold()
+                session.stop()
+            }
             else -> publishForeground()
         }
         return START_NOT_STICKY
@@ -56,9 +65,38 @@ class MirrorSessionService : Service() {
             0
         }
         ServiceCompat.startForeground(this, 42, notification(endpoint), type)
+        startSuiteHold()
+    }
+
+    private fun startSuiteHold() {
+        SuiteBroadcaster.acquireHold(
+            this,
+            SUITE_HOLD_ID,
+            SuiteContract.HoldFlags.ACTIVE_STREAM,
+            "Screen mirroring active",
+        )
+        holdRenewJob?.cancel()
+        holdRenewJob = scope.launch {
+            while (isActive) {
+                delay(SuiteContract.RECOMMENDED_RENEW_INTERVAL_MS)
+                SuiteBroadcaster.acquireHold(
+                    this@MirrorSessionService,
+                    SUITE_HOLD_ID,
+                    SuiteContract.HoldFlags.ACTIVE_STREAM,
+                    "Screen mirroring active",
+                )
+            }
+        }
+    }
+
+    private fun stopSuiteHold() {
+        holdRenewJob?.cancel()
+        holdRenewJob = null
+        SuiteBroadcaster.releaseHold(this, SUITE_HOLD_ID)
     }
 
     override fun onDestroy() {
+        stopSuiteHold()
         scope.cancel()
         super.onDestroy()
     }
@@ -87,5 +125,6 @@ class MirrorSessionService : Service() {
     companion object {
         private const val CHANNEL = "mirror_session"
         private const val ACTION_STOP = "dev.scrcpydroid.STOP_MIRROR_SESSION"
+        private const val SUITE_HOLD_ID = "mirror-session"
     }
 }

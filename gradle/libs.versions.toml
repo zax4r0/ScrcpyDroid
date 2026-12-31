@@ -1,20 +1,20 @@
 [versions]
-agp = "8.7.3"
-kotlin = "2.1.0"
-ksp = "2.1.0-1.0.29"
-composeBom = "2025.12.00"
-material3 = "1.5.0-alpha10"
+agp = "9.4.1"
+kotlin = "2.4.21"
+ksp = "2.3.16"
+composeBom = "2026.09.00"
+material3 = "1.5.0"
 graphicsShapes = "1.0.1"
 navigationCompose = "2.8.5"
-hilt = "2.53.1"
+hilt = "2.61"
 hiltNavigationCompose = "1.2.0"
 coroutines = "1.10.2"
 serialization = "1.7.3"
-lifecycle = "2.9.0"
+lifecycle = "2.11.0"
 okio = "3.9.0"
 dadb = "1.2.7"
 datastorePreferences = "1.1.1"
-coreKtx = "1.16.0"
+coreKtx = "1.19.1"
 activityCompose = "1.10.1"
 junit = "4.13.2"
 libadb = "3.1.1"
@@ -51,7 +51,6 @@ androidx-ui-test-manifest = { group = "androidx.compose.ui", name = "ui-test-man
 [plugins]
 android-application = { id = "com.android.application", version.ref = "agp" }
 android-library = { id = "com.android.library", version.ref = "agp" }
-kotlin-android = { id = "org.jetbrains.kotlin.android", version.ref = "kotlin" }
 kotlin-serialization = { id = "org.jetbrains.kotlin.plugin.serialization", version.ref = "kotlin" }
 compose-compiler = { id = "org.jetbrains.kotlin.plugin.compose", version.ref = "kotlin" }
 hilt = { id = "com.google.dagger.hilt.android", version.ref = "hilt" }
