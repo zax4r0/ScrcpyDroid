@@ -16,6 +16,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import dev.scrcpydroid.ui.theme.LocalReducedMotion
+import dev.scrcpydroid.ui.theme.PolygonShape
 
 /** Material 3 Expressive wavy progress bar for determinate downloads. Stops waving under reduced motion. */
 @Composable

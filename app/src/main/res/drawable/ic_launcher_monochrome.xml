@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Disjoint evenOdd silhouette derived from ic_launcher_foreground.xml: controller + target phones with hollow screens. -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:fillType="evenOdd"
+        android:pathData="M29,24h26c3.31,0 6,2.69 6,6v48c0,3.31 -2.69,6 -6,6H29c-3.31,0 -6,-2.69 -6,-6V30c0,-3.31 2.69,-6 6,-6zM28,32h28v38H28zM68,38h14c2.2,0 4,1.8 4,4v28c0,2.2 -1.8,4 -4,4H68c-2.2,0 -4,-1.8 -4,-4V42c0,-2.2 1.8,-4 4,-4zM69,44h12v18H69z" />
+</vector>

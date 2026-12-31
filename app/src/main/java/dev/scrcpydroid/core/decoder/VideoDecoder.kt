@@ -1,30 +1,31 @@
 package dev.scrcpydroid.core.decoder
 
 import android.media.MediaCodec
-import android.media.MediaFormat
-import android.os.Build
 import android.util.Log
 import android.view.Surface
 import dev.scrcpydroid.core.scrcpy.VideoPacket
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.cancelAndJoin
-import kotlinx.coroutines.withContext
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import java.nio.ByteBuffer
+import kotlinx.coroutines.withContext
 import java.util.concurrent.atomic.AtomicBoolean
 import javax.inject.Inject
 import javax.inject.Singleton
 
+/**
+ * Decodes incoming scrcpy H.264/H.265 video packets onto a [Surface] via [MediaCodec].
+ * Tracks a session generation counter so overlapping stop/start calls cannot tear down a
+ * newer decoder instance.
+ */
 @Singleton
 class VideoDecoder @Inject constructor() {
 
@@ -151,7 +152,7 @@ class VideoDecoder @Inject constructor() {
             val cachedConfig = synchronized(this@VideoDecoder) { lastConfigData } ?: initialConfig
             if (cachedConfig != null) {
                 val activeSurface = synchronized(this@VideoDecoder) { currentSurface } ?: surface
-                val newCodec = createAndConfigureCodec(codecMime, width, height, activeSurface, cachedConfig, preferredFps)
+                val newCodec = createAndConfigureVideoCodec(codecMime, width, height, activeSurface, cachedConfig, preferredFps)
                 if (newCodec != null) {
                     mediaCodec = newCodec
                     synchronized(this@VideoDecoder) {
@@ -188,7 +189,7 @@ class VideoDecoder @Inject constructor() {
                 if (!isConfigured) {
                     val configData = if (packet.isConfig) packet.data else (synchronized(this@VideoDecoder) { lastConfigData } ?: initialConfig)
                     val activeSurface = synchronized(this@VideoDecoder) { currentSurface } ?: surface
-                    val newCodec = createAndConfigureCodec(codecMime, width, height, activeSurface, configData, preferredFps)
+                    val newCodec = createAndConfigureVideoCodec(codecMime, width, height, activeSurface, configData, preferredFps)
                     if (newCodec != null) {
                         mediaCodec = newCodec
                         synchronized(this@VideoDecoder) {
@@ -267,7 +268,7 @@ class VideoDecoder @Inject constructor() {
                             latest = outputIndex
                         }
                         outputIndex == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
-                            handleFormatChanged(mediaCodec.outputFormat)
+                            extractOutputDimensions(mediaCodec.outputFormat)?.let { _videoSize.value = it }
                         }
                         else -> break
                     }
@@ -292,103 +293,9 @@ class VideoDecoder @Inject constructor() {
         }
     }
 
-    private fun handleFormatChanged(format: MediaFormat) {
-        try {
-            val width = format.getInteger(MediaFormat.KEY_WIDTH)
-            val height = format.getInteger(MediaFormat.KEY_HEIGHT)
-            val cropLeft = if (format.containsKey("crop-left")) format.getInteger("crop-left") else 0
-            val cropRight = if (format.containsKey("crop-right")) format.getInteger("crop-right") else width - 1
-            val cropTop = if (format.containsKey("crop-top")) format.getInteger("crop-top") else 0
-            val cropBottom = if (format.containsKey("crop-bottom")) format.getInteger("crop-bottom") else height - 1
-
-            val actualWidth = (cropRight - cropLeft + 1).coerceAtLeast(1)
-            val actualHeight = (cropBottom - cropTop + 1).coerceAtLeast(1)
-
-            Log.i(TAG, "Decoder output format changed: ${actualWidth}x${actualHeight} (raw: ${width}x${height})")
-            _videoSize.value = actualWidth to actualHeight
-        } catch (e: Exception) {
-            Log.w(TAG, "Failed reading dimensions from outputFormat: ${e.message}")
-        }
-    }
-
-    private fun createAndConfigureCodec(
-        codecMime: String,
-        width: Int,
-        height: Int,
-        surface: Surface,
-        configData: ByteArray?,
-        preferredFps: Int
-    ): MediaCodec? {
-        val format = MediaFormat.createVideoFormat(codecMime, width, height)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            format.setInteger(MediaFormat.KEY_LOW_LATENCY, 1)
-        }
-        format.setInteger(MediaFormat.KEY_PRIORITY, 0)
-        if (preferredFps > 0) format.setFloat(MediaFormat.KEY_OPERATING_RATE, preferredFps.toFloat())
-        if (configData != null) {
-            setupCodecSpecificData(format, codecMime, configData)
-        }
-
-        // Retry up to 3 times with brief backoff in case native BufferQueueProducer is still releasing previous buffer (err -22)
-        for (attempt in 1..3) {
-            var c: MediaCodec? = null
-            try {
-                c = MediaCodec.createDecoderByType(codecMime)
-                c.configure(format, surface, null, 0)
-                c.start()
-                return c
-            } catch (e: Exception) {
-                Log.w(TAG, "Configure attempt $attempt failed: ${e.message}")
-                if (preferredFps > 0) format.setFloat(MediaFormat.KEY_OPERATING_RATE, -1f)
-                try { c?.stop() } catch (_: Exception) {}
-                try { c?.release() } catch (_: Exception) {}
-                if (attempt < 3) {
-                    try { Thread.sleep(60) } catch (_: Exception) {}
-                }
-            }
-        }
-        return null
-    }
-
-    private fun setupCodecSpecificData(format: MediaFormat, mimeType: String, data: ByteArray) {
-        if (mimeType.contains("avc", ignoreCase = true) || mimeType.contains("h264", ignoreCase = true)) {
-            val spsPps = splitH264Config(data)
-            if (spsPps != null) {
-                format.setByteBuffer("csd-0", ByteBuffer.wrap(spsPps.first))
-                format.setByteBuffer("csd-1", ByteBuffer.wrap(spsPps.second))
-            } else {
-                format.setByteBuffer("csd-0", ByteBuffer.wrap(data))
-            }
-        } else {
-            // H.265 / HEVC: set entire buffer as csd-0
-            format.setByteBuffer("csd-0", ByteBuffer.wrap(data))
-        }
-    }
-
-    private fun splitH264Config(data: ByteArray): Pair<ByteArray, ByteArray>? {
-        val indices = mutableListOf<Int>()
-        var i = 0
-        while (i <= data.size - 4) {
-            if (data[i] == 0.toByte() &&
-                data[i + 1] == 0.toByte() &&
-                data[i + 2] == 0.toByte() &&
-                data[i + 3] == 1.toByte()
-            ) {
-                indices.add(i)
-                i += 4
-            } else {
-                i++
-            }
-        }
-
-        if (indices.size >= 2) {
-            val sps = data.copyOfRange(indices[0], indices[1])
-            val pps = data.copyOfRange(indices[1], data.size)
-            return Pair(sps, pps)
-        }
-        return null
-    }
-
+    /**
+     * Stops the current decoder session, invalidates in-flight loops, and clears the FPS readout.
+     */
     @Synchronized
     fun stop() {
         generation++

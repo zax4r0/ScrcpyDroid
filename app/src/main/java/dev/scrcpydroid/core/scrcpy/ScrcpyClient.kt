@@ -35,6 +35,9 @@ import javax.inject.Singleton
 
 import dev.scrcpydroid.core.audio.AudioPlayer
 
+/**
+ * Connection lifecycle state exposed by [ScrcpyClient].
+ */
 sealed interface ScrcpyState {
     data object Disconnected : ScrcpyState
     data object Connecting : ScrcpyState
@@ -44,6 +47,10 @@ sealed interface ScrcpyState {
     data class Error(val message: String) : ScrcpyState
 }
 
+/**
+ * Manages the ADB transport, scrcpy-server process, and video/audio/control socket streams
+ * for a single active mirroring session.
+ */
 @Singleton
 class ScrcpyClient @Inject constructor(
     private val adbConnectionManager: AdbConnectionManager,
@@ -144,22 +151,7 @@ class ScrcpyClient @Inject constructor(
             serverStream = adbConnectionManager.executeShell(serverCmd)
 
             // 6. Connect video stream with retry while server initializes
-            var vStream: AdbStream? = null
-            var lastError: Exception? = null
-            for (attempt in 1..10) {
-                delay(200)
-                try {
-                    vStream = adbConnectionManager.openStream(socket)
-                    android.util.Log.d(TAG, "Video stream opened on attempt $attempt")
-                    break
-                } catch (e: Exception) {
-                    if (e is CancellationException) throw e
-                    lastError = e
-                }
-            }
-            if (vStream == null) {
-                throw lastError ?: IOException("Failed to open video stream to scrcpy server")
-            }
+            val vStream = openStreamWithRetry(label = "Video") { adbConnectionManager.openStream(socket) }
             videoStream = vStream
 
             // 7. Connect audio stream (if audioEnabled)
@@ -246,31 +238,7 @@ class ScrcpyClient @Inject constructor(
         controlReaderJob = clientScope.launch(Dispatchers.IO) {
             try {
                 while (isActive) {
-                    val type = source.readByte().toInt() and 0xFF
-                    when (type) {
-                        0 -> { // TYPE_CLIPBOARD from remote device
-                            val length = source.readInt()
-                            if (length in 1..262144) {
-                                val textBytes = source.readByteArray(length.toLong())
-                                val text = String(textBytes, Charsets.UTF_8)
-                                android.util.Log.d(TAG, "Received remote clipboard (${text.length} chars)")
-                                _remoteClipboardFlow.emit(text)
-                            } else if (length > 262144) {
-                                source.skip(length.toLong())
-                            }
-                        }
-                        1 -> { // TYPE_ACK_CLIPBOARD
-                            val sequence = source.readLong()
-                        }
-                        2 -> { // TYPE_UHID_OUTPUT
-                            val id = source.readShort()
-                            val length = source.readShort().toInt() and 0xFFFF
-                            source.skip(length.toLong())
-                        }
-                        else -> {
-                            android.util.Log.w(TAG, "Unknown control message type received: $type")
-                        }
-                    }
+                    readControlMessage(source) { text -> _remoteClipboardFlow.emit(text) }
                 }
             } catch (e: Exception) {
                 if (e !is CancellationException && isActive) {
@@ -323,18 +291,7 @@ class ScrcpyClient @Inject constructor(
     @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
     private suspend fun disconnectInternal(userRequested: Boolean = false) {
         try {
-            val opts = lastOptions
-            val cmds = mutableListOf<String>()
-            if (userRequested) cmds.add("settings put system accelerometer_rotation 1")
-            if (userRequested && opts != null && (opts.dndOnDisconnect || opts.lockOnDisconnect)) {
-                if (opts.dndOnDisconnect) {
-                    cmds.add("cmd notification set_dnd none")
-                    cmds.add("for s in 0 1 2 3 4 5; do cmd media_session volume --stream \$s --set 0; done")
-                }
-                if (opts.lockOnDisconnect) {
-                    cmds.add("input keyevent 223")
-                }
-            }
+            val cmds = buildDisconnectCleanupCommands(userRequested, lastOptions)
             val device = adbConnectionManager.currentDadb
             if (cmds.isNotEmpty() && device != null) {
                 val cleanupWatchdog = clientScope.launch {
@@ -353,64 +310,22 @@ class ScrcpyClient @Inject constructor(
             android.util.Log.w(TAG, "Failed running disconnect shell cleanup: ${e.message}")
         }
 
-        try {
-            audioPlayer.stop()
-        } catch (_: Exception) {}
-
-        try {
-            videoJob?.cancel()
-        } catch (_: Exception) {}
+        runCleanupQuietly { audioPlayer.stop() }
+        runCleanupQuietly { videoJob?.cancel() }
         videoJob = null
         lastConfigPacket = null
         _videoPacketFlow.resetReplayCache()
 
-        try {
-            controlReaderJob?.cancel()
-        } catch (_: Exception) {}
+        runCleanupQuietly { controlReaderJob?.cancel() }
         controlReaderJob = null
         _remoteClipboardFlow.resetReplayCache()
 
-        try {
-            audioStream?.close()
-        } catch (_: Exception) {}
-        audioStream = null
+        closeQuietly(audioStream); audioStream = null
+        closeQuietly(controlStream); controlStream = null; controlWriter = null
+        closeQuietly(videoStream); videoStream = null; videoParser = null
+        closeQuietly(serverStream); serverStream = null
 
-        try {
-            controlStream?.close()
-        } catch (_: Exception) {}
-        controlStream = null
-        controlWriter = null
-
-        try {
-            videoStream?.close()
-        } catch (_: Exception) {}
-        videoStream = null
-        videoParser = null
-
-        try {
-            serverStream?.close()
-        } catch (_: Exception) {}
-        serverStream = null
-
-        try {
-            adbConnectionManager.disconnect()
-        } catch (_: Exception) {}
-
+        runCleanupQuietly { adbConnectionManager.disconnect() }
         deviceInfo = null
     }
-}
-
-
-internal class DeviceIdentityException(message: String) : IOException(message)
-
-internal fun verifyDeviceIdentity(expectedId: String, expectedSerial: String, deviceId: String, serial: String) {
-    if (expectedId.isBlank() && expectedSerial.isBlank()) return
-    if (expectedId.isNotBlank() && (expectedId == deviceId || expectedId == serial)) return
-    if (expectedSerial.isNotBlank() && expectedSerial == serial &&
-        (deviceId == serial || expectedId == expectedSerial || expectedId.isBlank())
-    ) return
-    if (deviceId.isBlank() || (deviceId == serial && expectedSerial.isBlank())) {
-        throw DeviceIdentityException("Could not verify this saved device. Try connecting again.")
-    }
-    throw DeviceIdentityException("The endpoint belongs to a different device")
 }

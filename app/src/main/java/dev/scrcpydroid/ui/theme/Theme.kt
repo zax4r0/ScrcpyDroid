@@ -87,6 +87,7 @@ fun ScrcpyDroidTheme(
         MaterialExpressiveTheme(
             colorScheme = colorScheme,
             motionScheme = MotionScheme.expressive(),
+            shapes = AppShapes,
             typography = typography,
             content = content,
         )

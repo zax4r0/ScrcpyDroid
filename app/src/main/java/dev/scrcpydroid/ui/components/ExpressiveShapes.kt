@@ -16,63 +16,33 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.LoadingIndicator
 import androidx.compose.material3.MaterialShapes
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.toPath
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Matrix
-import androidx.compose.ui.graphics.Outline
-import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.graphics.shapes.Morph
 import androidx.graphics.shapes.RoundedPolygon
 import dev.scrcpydroid.ui.theme.AppTheme
 import dev.scrcpydroid.ui.theme.LocalReducedMotion
+import dev.scrcpydroid.ui.theme.MorphShape
+import dev.scrcpydroid.ui.theme.PolygonShape
 
-/**
- * A [Shape] backed by an `androidx.graphics.shapes.Morph` between two Material shapes.
- * Reads [progress] during outline creation so animating morphs never triggers recomposition.
- */
-class MorphShape(
-    private val morph: Morph,
-    private val progress: () -> Float,
-) : Shape {
-    private val path = Path()
-    private val matrix = Matrix()
-
-    override fun createOutline(size: Size, layoutDirection: LayoutDirection, density: Density): Outline {
-        path.rewind()
-        morph.toPath(progress().coerceIn(0f, 1f), path)
-        matrix.reset()
-        matrix.scale(size.width, size.height)
-        val scaled = Path()
-        scaled.addPath(path)
-        scaled.transform(matrix)
-        return Outline.Generic(scaled)
-    }
-}
-
-/** Static Material 3 Expressive polygon as a Compose [Shape]. */
-fun PolygonShape(polygon: RoundedPolygon): Shape = MorphShape(Morph(polygon, polygon)) { 0f }
-
+/** Semantic state encoded by [StatusShape]. */
 enum class ExpressiveStatus { Idle, Running, Success, Warning, Error }
 
 /**
- * Encodes status simultaneously via shape, fixed semantic color, and rounded icon.
+ * Encodes status simultaneously via expressive polygon shape, fixed semantic color, and rounded icon.
  */
 @Composable
 fun StatusShape(
@@ -153,7 +123,7 @@ private fun StatusGlyph(
 
 /**
  * Icon container that morphs from a soft rounded square when inactive into a Material 3 Expressive
- * polygon (e.g. Cookie, Clover, Sunny, SoftBurst) when active.
+ * polygon when active. Reserve distinct polygons for hero/header identity and top-level cards.
  */
 @Composable
 fun ExpressiveIconBadge(

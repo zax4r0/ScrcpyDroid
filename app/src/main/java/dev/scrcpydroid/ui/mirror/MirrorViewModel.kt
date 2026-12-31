@@ -2,7 +2,6 @@ package dev.scrcpydroid.ui.mirror
 
 import android.os.SystemClock
 import android.util.Log
-import android.view.MotionEvent
 import android.view.Surface
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
@@ -11,12 +10,10 @@ import dagger.hilt.android.lifecycle.HiltViewModel
 import dev.scrcpydroid.core.clipboard.ClipboardSyncManager
 import dev.scrcpydroid.core.decoder.VideoDecoder
 import dev.scrcpydroid.core.scrcpy.ControlMessageWriter
-import dev.scrcpydroid.core.scrcpy.DeviceInfo
 import dev.scrcpydroid.core.scrcpy.MirrorSession
 import dev.scrcpydroid.core.scrcpy.ScrcpyClient
 import dev.scrcpydroid.core.scrcpy.ScrcpyState
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -25,29 +22,10 @@ import kotlinx.coroutines.launch
 import java.io.IOException
 import javax.inject.Inject
 
-private data class TouchEventData(
-    val action: Int,
-    val pointerId: Long,
-    val x: Int,
-    val y: Int,
-    val screenWidth: Int,
-    val screenHeight: Int,
-    val pressure: Float,
-    val writer: ControlMessageWriter
-)
-
-data class MirrorUiState(
-    val deviceInfo: DeviceInfo? = null,
-    val isConnected: Boolean = false,
-    val showControls: Boolean = true,
-    val errorMessage: String? = null,
-    val fps: Int = 60,
-    val renderedFps: Int? = null,
-    val isDisplayPowerOn: Boolean = true,
-    val videoWidth: Int = 1080,
-    val videoHeight: Int = 1920
-)
-
+/**
+ * Coordinates the active mirroring session, video decoder lifecycle, clipboard sync, and
+ * remote input/control dispatch for the mirror screen.
+ */
 @HiltViewModel
 class MirrorViewModel @Inject constructor(
     private val scrcpyClient: ScrcpyClient,
@@ -72,31 +50,13 @@ class MirrorViewModel @Inject constructor(
     val targetMonitorNotice = mirrorSession.monitorNotice
     val audioNotice = scrcpyClient.audioNotice
 
-    private val touchEvents = ArrayDeque<TouchEventData>()
-    private val touchAvailable = Channel<Unit>(Channel.CONFLATED)
+    private val touchDispatcher = MirrorTouchDispatcher(
+        currentWriter = scrcpyClient::getControlWriter,
+        onConnectionFailure = ::handleConnectionFailure
+    )
 
     init {
-        viewModelScope.launch(Dispatchers.IO) {
-            for (signal in touchAvailable) {
-                while (true) {
-                    val touch = synchronized(touchEvents) { touchEvents.removeFirstOrNull() } ?: break
-                    if (touch.writer !== scrcpyClient.getControlWriter()) continue
-                    try {
-                        touch.writer.injectTouchEvent(
-                            action = touch.action,
-                            pointerId = touch.pointerId,
-                            x = touch.x,
-                            y = touch.y,
-                            screenWidth = touch.screenWidth,
-                            screenHeight = touch.screenHeight,
-                            pressure = touch.pressure
-                        )
-                    } catch (error: IOException) {
-                        if (touch.writer === scrcpyClient.getControlWriter()) handleConnectionFailure(error)
-                    }
-                }
-            }
-        }
+        touchDispatcher.start(viewModelScope)
 
         // Start clipboard synchronization with remote device
         clipboardSyncManager.start(viewModelScope)
@@ -278,89 +238,40 @@ class MirrorViewModel @Inject constructor(
         }
     }
 
+    /**
+     * Forwards a touch gesture sample to the remote control socket using the active video bounds.
+     */
     fun onTouchEvent(action: Int, pointerId: Long, x: Float, y: Float, pressure: Float) {
-        val width = _uiState.value.videoWidth
-        val height = _uiState.value.videoHeight
-
-        val scrcpyAction = when (action) {
-            MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> ControlMessageWriter.ACTION_DOWN
-            MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP, MotionEvent.ACTION_CANCEL -> ControlMessageWriter.ACTION_UP
-            MotionEvent.ACTION_MOVE -> ControlMessageWriter.ACTION_MOVE
-            else -> return
-        }
-
-        val writer = scrcpyClient.getControlWriter() ?: return
-        val touch = TouchEventData(
-            action = scrcpyAction,
+        val state = _uiState.value
+        touchDispatcher.enqueue(
+            action = action,
             pointerId = pointerId,
-            x = x.toInt().coerceIn(0, width),
-            y = y.toInt().coerceIn(0, height),
-            screenWidth = width,
-            screenHeight = height,
-            pressure = if (scrcpyAction == ControlMessageWriter.ACTION_UP) 0f else pressure.coerceIn(0f, 1f),
-            writer = writer
+            x = x,
+            y = y,
+            pressure = pressure,
+            screenWidth = state.videoWidth,
+            screenHeight = state.videoHeight
         )
-        synchronized(touchEvents) {
-            var replaced = false
-            if (touch.action == ControlMessageWriter.ACTION_MOVE) {
-                for (index in touchEvents.lastIndex downTo 0) {
-                    val previous = touchEvents[index]
-                    if (previous.action != ControlMessageWriter.ACTION_MOVE || previous.writer !== writer) break
-                    if (previous.pointerId == touch.pointerId) {
-                        touchEvents[index] = touch
-                        replaced = true
-                        break
-                    }
-                }
-            }
-            if (!replaced) touchEvents.addLast(touch)
-        }
-        touchAvailable.trySend(Unit)
     }
 
-    fun pressBack() {
+    private fun launchControl(label: String, block: ControlMessageWriter.() -> Unit) {
         viewModelScope.launch(Dispatchers.IO) {
             try {
-                scrcpyClient.getControlWriter()?.pressBack()
+                scrcpyClient.getControlWriter()?.block()
             } catch (e: Exception) {
-                Log.e(TAG, "Failed pressBack", e)
+                Log.e(TAG, "Failed $label", e)
                 handleConnectionFailure(e)
             }
         }
     }
 
-    fun pressHome() {
-        viewModelScope.launch(Dispatchers.IO) {
-            try {
-                scrcpyClient.getControlWriter()?.pressHome()
-            } catch (e: Exception) {
-                Log.e(TAG, "Failed pressHome", e)
-                handleConnectionFailure(e)
-            }
-        }
-    }
+    fun pressBack() = launchControl("pressBack") { pressBack() }
 
-    fun pressAppSwitch() {
-        viewModelScope.launch(Dispatchers.IO) {
-            try {
-                scrcpyClient.getControlWriter()?.pressAppSwitch()
-            } catch (e: Exception) {
-                Log.e(TAG, "Failed pressAppSwitch", e)
-                handleConnectionFailure(e)
-            }
-        }
-    }
+    fun pressHome() = launchControl("pressHome") { pressHome() }
 
-    fun rotateDevice() {
-        viewModelScope.launch(Dispatchers.IO) {
-            try {
-                scrcpyClient.getControlWriter()?.rotateDevice()
-            } catch (e: Exception) {
-                Log.e(TAG, "Failed rotateDevice", e)
-                handleConnectionFailure(e)
-            }
-        }
-    }
+    fun pressAppSwitch() = launchControl("pressAppSwitch") { pressAppSwitch() }
+
+    fun rotateDevice() = launchControl("rotateDevice") { rotateDevice() }
 
     private var lastSyncedRotation = -1
 
@@ -377,27 +288,9 @@ class MirrorViewModel @Inject constructor(
         }
     }
 
-    fun expandNotificationPanel() {
-        viewModelScope.launch(Dispatchers.IO) {
-            try {
-                scrcpyClient.getControlWriter()?.expandNotificationPanel()
-            } catch (e: Exception) {
-                Log.e(TAG, "Failed expandNotificationPanel", e)
-                handleConnectionFailure(e)
-            }
-        }
-    }
+    fun expandNotificationPanel() = launchControl("expandNotificationPanel") { expandNotificationPanel() }
 
-    fun collapsePanels() {
-        viewModelScope.launch(Dispatchers.IO) {
-            try {
-                scrcpyClient.getControlWriter()?.collapsePanels()
-            } catch (e: Exception) {
-                Log.e(TAG, "Failed collapsePanels", e)
-                handleConnectionFailure(e)
-            }
-        }
-    }
+    fun collapsePanels() = launchControl("collapsePanels") { collapsePanels() }
 
     fun setDisplayPower(on: Boolean) {
         viewModelScope.launch(Dispatchers.IO) {
